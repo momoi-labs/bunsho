@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use anyhow::{Context, bail};
 use bunsho::config::PublicUrl;
 use bunsho::server;
+use bunsho_core::tokens::{self, Scope};
 use bunsho_core::{MIGRATOR, operator};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use makami::axum::TrustedProxies;
@@ -39,6 +40,9 @@ enum Command {
     /// Manage the operator.
     #[command(subcommand)]
     Operator(OperatorCommand),
+    /// Manage bearer tokens for agents.
+    #[command(subcommand)]
+    Token(TokenCommand),
     /// Serve the application over HTTP.
     Serve(Serve),
 }
@@ -52,6 +56,75 @@ enum OperatorCommand {
         #[command(flatten)]
         database: Database,
     },
+}
+
+#[derive(Subcommand)]
+enum TokenCommand {
+    /// Create a token and print it once.
+    Create {
+        #[arg(long)]
+        name: String,
+        #[arg(long, value_delimiter = ',', default_value = "read,write")]
+        scopes: Vec<Scope>,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+        expires_days: Option<i32>,
+        #[command(flatten)]
+        database: Database,
+    },
+    /// List tokens without their credentials.
+    List(Database),
+    /// Revoke a token immediately.
+    Revoke {
+        name_or_id: String,
+        #[command(flatten)]
+        database: Database,
+    },
+}
+
+impl TokenCommand {
+    async fn run(self) -> anyhow::Result<()> {
+        match self {
+            Self::Create {
+                name,
+                scopes,
+                expires_days,
+                database,
+            } => {
+                let pool = database.connect().await?;
+                let raw = tokens::create_token(&pool, &name, &scopes, expires_days).await?;
+                println!("{raw}");
+            }
+            Self::List(database) => {
+                let pool = database.connect().await?;
+                let tokens = tokens::list_tokens(&pool).await?;
+                println!("ID\tNAME\tSCOPES\tEXPIRES\tLAST USED\tREVOKED");
+                for token in tokens {
+                    let scopes = token
+                        .scopes
+                        .iter()
+                        .map(Scope::as_str)
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let [expires, used, revoked] =
+                        [token.expires_at, token.last_used_at, token.revoked_at]
+                            .map(|date| date.map_or_else(|| "-".to_owned(), |d| d.to_rfc3339()));
+                    println!(
+                        "{}\t{}\t{scopes}\t{expires}\t{used}\t{revoked}",
+                        token.id, token.name
+                    );
+                }
+            }
+            Self::Revoke {
+                name_or_id,
+                database,
+            } => {
+                let pool = database.connect().await?;
+                tokens::revoke_token(&pool, &name_or_id).await?;
+                println!("Token revoked.");
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Args)]
@@ -91,7 +164,9 @@ fn parse_proxies(list: &str) -> Result<TrustedProxies, makami::axum::ProxyError>
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    init_logging(cli.log_format);
+    if !matches!(cli.command, Command::Token(_)) {
+        init_logging(cli.log_format);
+    }
     match cli.command {
         Command::Migrate(database) => {
             let pool = database.connect().await?;
@@ -108,6 +183,7 @@ async fn main() -> anyhow::Result<()> {
             let username = operator::init(&pool, &username, &password).await?;
             println!("Operator `{username}` created.");
         }
+        Command::Token(command) => command.run().await?,
         Command::Serve(serve) => {
             serve
                 .public_url

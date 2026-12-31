@@ -1,0 +1,129 @@
+mod common;
+
+use bunsho_core::entries::{EntryType, Fields, Filters, Status, archive_entry, list_entries};
+use bunsho_core::search::search;
+use common::{fields, topic};
+use sqlx::PgPool;
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn weighted_text_fuzzy_title_and_exact_tag(pool: PgPool) {
+    let filters = Filters::default();
+    topic(&pool, "title", &fields("Telescope")).await;
+    topic(
+        &pool,
+        "summary",
+        &Fields {
+            summary: "Telescope".into(),
+            ..fields("Example")
+        },
+    )
+    .await;
+    topic(
+        &pool,
+        "rationale",
+        &Fields {
+            rationale: "Telescope".into(),
+            ..fields("Example")
+        },
+    )
+    .await;
+    topic(
+        &pool,
+        "content",
+        &Fields {
+            content: "A telescope can see the moon".into(),
+            ..fields("Example")
+        },
+    )
+    .await;
+    let hits = search(&pool, "telescope", &filters).await.unwrap();
+    assert_eq!(hits.len(), 4);
+    assert_eq!(hits[0].slug, "title");
+    assert_eq!(hits[3].slug, "content");
+    assert!(hits[0].rank > hits[1].rank);
+    assert_eq!(hits[1].rank, hits[2].rank);
+    assert!(hits[2].rank > hits[3].rank);
+    assert!(hits[3].snippet.contains("<b>telescope</b>"));
+    let fuzzy = search(&pool, "teleskope", &filters).await.unwrap();
+    assert_eq!(fuzzy.len(), 1);
+    assert_eq!(fuzzy[0].slug, "title");
+    topic(
+        &pool,
+        "tag",
+        &Fields {
+            tags: vec!["telescope".into()],
+            ..fields("Example")
+        },
+    )
+    .await;
+    topic(
+        &pool,
+        "near-tag",
+        &Fields {
+            tags: vec!["telescopes".into()],
+            ..fields("Example")
+        },
+    )
+    .await;
+    let hits = search(&pool, " telescope ", &filters).await.unwrap();
+    assert_eq!(hits.len(), 5);
+    assert_eq!(hits[0].slug, "tag");
+    assert!(hits[0].rank > hits[1].rank);
+    for query in ["", " \n ", "'!\\()---", "...", "!!!"] {
+        assert!(search(&pool, query, &filters).await.unwrap().is_empty());
+    }
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn ties_use_timestamp_then_id_with_filters_before_limit(pool: PgPool) {
+    let tagged = Fields {
+        tags: vec!["red".into()],
+        ..fields("Orbit")
+    };
+    let first = topic(&pool, "first", &tagged).await;
+    let second = topic(&pool, "second", &tagged).await;
+    topic(&pool, "archived", &tagged).await;
+    archive_entry(&pool, "archived").await.unwrap();
+    topic(&pool, "newer", &fields("Orbit")).await;
+    sqlx::query("UPDATE entries SET updated_at = now() - interval '1 day' WHERE slug <> 'newer'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let hits = search(&pool, "orbit", &Filters::default()).await.unwrap();
+    assert_eq!(hits.len(), 3);
+    assert_eq!(hits[0].slug, "newer");
+    assert_eq!(hits[1].id, first.id.max(second.id));
+    assert_eq!(hits[2].id, first.id.min(second.id));
+    let filters = Filters {
+        entry_type: Some(EntryType::Topic),
+        status: Some(Status::Active),
+        tag: Some("red"),
+        limit: Some(1),
+    };
+    let filtered = search(&pool, "orbit", &filters).await.unwrap();
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].id, hits[1].id);
+    let listed = list_entries(&pool, &filters).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, hits[1].id);
+    for filters in [
+        Filters {
+            entry_type: Some(EntryType::Idea),
+            ..Default::default()
+        },
+        Filters {
+            status: Some(Status::Killed),
+            ..Default::default()
+        },
+        Filters {
+            tag: Some("blue"),
+            ..Default::default()
+        },
+        Filters {
+            limit: Some(0),
+            ..Default::default()
+        },
+    ] {
+        assert!(search(&pool, "orbit", &filters).await.unwrap().is_empty());
+    }
+}
