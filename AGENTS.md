@@ -1,3 +1,7 @@
+## Product strategy
+
+Read `STRATEGY.md` before changing product behavior or UI.
+
 ## Agent skills
 
 ### Issue tracker
