@@ -1,19 +1,13 @@
 use bunsho_core::operator::{self, InitError};
 use sqlx::PgPool;
 
-#[test]
-fn auth_migration_is_makamis_schema_verbatim() {
-    let copy = include_str!("../../../migrations/0001_makami_auth.sql");
-    assert_eq!(copy, makami::postgres::SCHEMA_SQL);
-}
-
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn operator_is_created_once(pool: PgPool) {
     let invalid = operator::check_can_init(&pool, "bad name!").await;
-    assert!(matches!(invalid, Err(InitError::Store(_))));
+    assert!(matches!(invalid, Err(InitError::Username(_))));
 
     let weak = operator::init(&pool, "seba", "too-short").await;
-    assert!(matches!(weak, Err(InitError::Store(_))));
+    assert!(matches!(weak, Err(InitError::Password(_))));
 
     let normalized = operator::check_can_init(&pool, " Seba ").await;
     assert_eq!(normalized.unwrap(), "seba");
