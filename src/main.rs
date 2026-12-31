@@ -1,0 +1,144 @@
+use std::net::SocketAddr;
+
+use anyhow::{Context, bail};
+use bunsho::config::PublicUrl;
+use bunsho::server;
+use bunsho_core::{MIGRATOR, operator};
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use makami::axum::TrustedProxies;
+use sqlx::PgPool;
+use tracing_subscriber::EnvFilter;
+
+/// Self-hosted knowledge base for one operator and their agents.
+#[derive(Parser)]
+#[command(version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+    /// Log format: JSON for collectors, pretty for a terminal.
+    #[arg(
+        long,
+        env = "BUNSHO_LOG_FORMAT",
+        value_enum,
+        default_value = "json",
+        global = true
+    )]
+    log_format: LogFormat,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum LogFormat {
+    Json,
+    Pretty,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Apply pending database migrations.
+    Migrate(Database),
+    /// Manage the operator.
+    #[command(subcommand)]
+    Operator(OperatorCommand),
+    /// Serve the application over HTTP.
+    Serve(Serve),
+}
+
+#[derive(Subcommand)]
+enum OperatorCommand {
+    /// Create the operator, asking for a password. Works only once.
+    Init {
+        /// 2 to 40 letters, digits, `.`, `_` or `-`; stored in lowercase.
+        username: String,
+        #[command(flatten)]
+        database: Database,
+    },
+}
+
+#[derive(Args)]
+struct Database {
+    /// PostgreSQL 19 connection URL.
+    #[arg(long, env = "DATABASE_URL", hide_env_values = true)]
+    database_url: String,
+}
+
+impl Database {
+    async fn connect(&self) -> anyhow::Result<PgPool> {
+        PgPool::connect(&self.database_url)
+            .await
+            .context("cannot connect to PostgreSQL")
+    }
+}
+
+#[derive(Args)]
+struct Serve {
+    #[command(flatten)]
+    database: Database,
+    /// Address to listen on, such as 127.0.0.1:3000. Must be loopback for http://.
+    #[arg(long, env = "BUNSHO_LISTEN")]
+    listen: SocketAddr,
+    /// URL browsers use. It must be https:// unless it is localhost.
+    #[arg(long, env = "BUNSHO_PUBLIC_URL")]
+    public_url: PublicUrl,
+    /// Comma-separated proxies allowed to set X-Real-IP. Empty trusts none.
+    #[arg(long, env = "BUNSHO_TRUSTED_PROXIES", default_value = "", value_parser = parse_proxies)]
+    trusted_proxies: TrustedProxies,
+}
+
+fn parse_proxies(list: &str) -> Result<TrustedProxies, makami::axum::ProxyError> {
+    TrustedProxies::parse(list, None)
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let cli = Cli::parse();
+    init_logging(cli.log_format);
+    match cli.command {
+        Command::Migrate(database) => {
+            let pool = database.connect().await?;
+            MIGRATOR.run(&pool).await.context("cannot migrate")?;
+            tracing::info!("database schema is up to date");
+        }
+        Command::Operator(OperatorCommand::Init { username, database }) => {
+            let pool = database.connect().await?;
+            operator::check_can_init(&pool, &username).await?;
+            let password = rpassword::prompt_password("Password (12 characters or more): ")?;
+            if password != rpassword::prompt_password("Repeat the password: ")? {
+                bail!("the passwords do not match");
+            }
+            let username = operator::init(&pool, &username, &password).await?;
+            println!("Operator `{username}` created.");
+        }
+        Command::Serve(serve) => {
+            serve
+                .public_url
+                .validate_listen(serve.listen)
+                .map_err(anyhow::Error::msg)?;
+            let pool = serve.database.connect().await?;
+            let app = server::router(pool, &serve.public_url, serve.trusted_proxies)?;
+            let listener = tokio::net::TcpListener::bind(serve.listen)
+                .await
+                .with_context(|| format!("cannot listen on {}", serve.listen))?;
+            tracing::info!(url = serve.public_url.origin(), "bunsho is ready");
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
+fn init_logging(format: LogFormat) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let logs = tracing_subscriber::fmt().with_env_filter(filter);
+    match format {
+        LogFormat::Json => logs
+            .json()
+            .flatten_event(true)
+            .with_current_span(false)
+            .with_span_list(false)
+            .init(),
+        LogFormat::Pretty => logs.init(),
+    }
+}

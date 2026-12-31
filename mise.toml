@@ -1,0 +1,39 @@
+[tools]
+rust = { version = "1.99", components = "rustfmt,clippy" }
+"github:sbdchd/squawk" = "2.73.0"
+
+# Local development only. The credentials match compose.yml.
+[env]
+DATABASE_URL = "postgres://bunsho:bunsho@127.0.0.1:55443/bunsho"
+BUNSHO_LISTEN = "127.0.0.1:3000"
+BUNSHO_PUBLIC_URL = "http://localhost:3000"
+BUNSHO_LOG_FORMAT = "pretty"
+
+[tasks.db]
+description = "Start PostgreSQL 19 in Docker and wait until it accepts connections"
+run = "docker compose up -d --wait postgres"
+
+[tasks.down]
+description = "Stop the PostgreSQL container (pass -v to also delete its data)"
+run = "docker compose down"
+
+[tasks.operator-init]
+description = "Create the operator who signs in (pass a username)"
+depends = ["db"]
+raw = true
+run = ["cargo run -- migrate", "cargo run -- operator init"]
+
+[tasks.dev]
+description = "Migrate the local database and serve Bunsho on http://localhost:3000"
+depends = ["db"]
+run = ["cargo run -- migrate", "cargo run -- serve"]
+
+[tasks.check]
+description = "Run every check that CI runs"
+depends = ["db"]
+run = [
+  "cargo fmt --all --check",
+  "squawk migrations/*.sql",
+  "cargo clippy --locked --workspace --all-targets -- -D warnings",
+  "cargo test --locked --workspace",
+]
