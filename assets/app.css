@@ -1,0 +1,105 @@
+/* Product layout rules for Bunsho on top of Kiso tokens.css and ui.css. */
+
+[data-slot="navigation-list"],
+[data-slot="breadcrumb-list"] {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+[data-slot="navigation-list"]:not(.nav-row) {
+  display: grid;
+  gap: var(--spacing-2xs);
+}
+
+.layout-login {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  min-height: 100dvh;
+  background-color: var(--color-background);
+}
+
+.layout-login-context {
+  display: grid;
+  align-content: center;
+  gap: var(--spacing-2xl);
+  padding: var(--spacing-3xl);
+  background: var(--color-card);
+  border-inline-end: 1px solid var(--color-border);
+}
+
+.layout-login-context > * {
+  width: min(100%, 480px);
+  margin-inline: auto;
+}
+
+.layout-login-context-help {
+  padding-block-start: var(--spacing-xl);
+  border-block-start: 1px solid var(--color-border);
+}
+
+.brand-copy {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.layout-login-help {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.layout-login-access {
+  display: grid;
+  place-items: center;
+  min-width: 0;
+  padding: var(--spacing-3xl);
+}
+
+.layout-login-panel {
+  width: min(100%, 400px);
+}
+
+.layout-login-mobile {
+  display: none;
+}
+
+@media (max-width: 700px) {
+  .layout-login {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .layout-login-context {
+    display: none;
+  }
+  .layout-login-access {
+    align-items: start;
+    padding: var(--spacing-xl) var(--spacing-md);
+  }
+  .layout-login-mobile {
+    display: block;
+  }
+}
+
+.account-popover {
+  position: fixed;
+  inset: calc(var(--app-shell-bar-height) + var(--spacing-xs)) var(--spacing-md) auto auto;
+  margin: 0;
+  padding: var(--spacing-xs);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-surface);
+  background: var(--color-popover);
+  color: var(--color-popover-foreground);
+  box-shadow: var(--shadow-md);
+}
+
+.app-shell-account form {
+  margin: 0;
+}
+
+.app-shell-account form > .btn {
+  justify-content: flex-start;
+  width: 100%;
+}

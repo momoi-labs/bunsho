@@ -1,0 +1,21 @@
+# Local PostgreSQL 19 for development and integration tests (`mise run db`).
+services:
+  postgres:
+    image: postgres:19
+    ports:
+      - "127.0.0.1:55443:5432"
+    environment:
+      POSTGRES_USER: bunsho
+      POSTGRES_PASSWORD: bunsho
+      POSTGRES_DB: bunsho
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: the temporary server that runs initdb only listens on a socket.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "bunsho"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+volumes:
+  postgres:

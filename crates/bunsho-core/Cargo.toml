@@ -1,0 +1,17 @@
+[package]
+name = "bunsho-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+makami.workspace = true
+sqlx.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros"] }
+
+[lints]
+workspace = true
