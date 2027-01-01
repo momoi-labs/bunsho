@@ -225,15 +225,34 @@ async fn main() -> anyhow::Result<()> {
             let listener = tokio::net::TcpListener::bind(serve.listen)
                 .await
                 .with_context(|| format!("cannot listen on {}", serve.listen))?;
+            let shutdown = shutdown_signal()?;
             tracing::info!(url = serve.public_url.origin(), "bunsho is ready");
             axum::serve(
                 listener,
                 app.into_make_service_with_connect_info::<SocketAddr>(),
             )
+            .with_graceful_shutdown(shutdown)
             .await?;
         }
     }
     Ok(())
+}
+
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    #[cfg(unix)]
+    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        let result = tokio::select! {
+            _ = terminate.recv() => Ok(()),
+            result = tokio::signal::ctrl_c() => result,
+        };
+        #[cfg(not(unix))]
+        let result = tokio::signal::ctrl_c().await;
+        if let Err(error) = result {
+            tracing::error!(%error, "cannot listen for Ctrl-C");
+        }
+    })
 }
 
 fn init_logging(format: LogFormat) {

@@ -40,7 +40,7 @@ rpassword = "8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sqlx.workspace = true
-tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
 topcoat = { version = "0.12", default-features = false, features = ["router", "tower", "view"] }
 tracing = { version = "0.1", features = ["max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
