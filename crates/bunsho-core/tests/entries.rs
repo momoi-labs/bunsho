@@ -296,3 +296,30 @@ async fn browser_newlines_do_not_create_extra_revisions(pool: PgPool) {
     assert_eq!(history[0].change_note, "a\nb\nc");
     assert_eq!(history[0].fields, lf);
 }
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn create_refuses_an_existing_slug_without_touching_it(pool: PgPool) {
+    let actor = Actor::Operator("seba");
+    let first = create_entry(
+        &pool,
+        "once",
+        EntryType::Topic,
+        &fields("First"),
+        actor,
+        "new",
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.revision_no, 1);
+    for entry_type in [EntryType::Topic, EntryType::Decision] {
+        assert!(matches!(
+            create_entry(&pool, "once", entry_type, &fields("Second"), actor, "again").await,
+            Err(EntryError::SlugExists)
+        ));
+    }
+    assert_eq!(
+        get_entry(&pool, "once").await.unwrap().fields.title,
+        "First"
+    );
+    assert_eq!(list_revisions(&pool, "once").await.unwrap().len(), 1);
+}

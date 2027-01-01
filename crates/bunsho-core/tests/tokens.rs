@@ -37,13 +37,17 @@ async fn token_management_requires_an_operator_and_valid_options(pool: PgPool) {
             Err(TokenError::InvalidScopes)
         ));
     }
-    for days in [-1, 0] {
+    for days in [-1, 0, 3651, 100_000_000, i32::MAX] {
         assert!(matches!(
             create_token(&pool, "name", &[Scope::Write], Some(days)).await,
             Err(TokenError::InvalidExpiry)
         ));
     }
     assert!(list_tokens(&pool).await.unwrap().is_empty());
+    create_token(&pool, "decade", &[Scope::Read], Some(3650))
+        .await
+        .unwrap();
+    assert_eq!(list_tokens(&pool).await.unwrap().len(), 1);
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]

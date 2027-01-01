@@ -8,6 +8,8 @@ use sqlx::{FromRow, PgPool};
 
 const PREFIX: &str = "bnsh_";
 
+pub const MAX_EXPIRES_DAYS: i32 = 3650;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
     #[error("no operator initialized, run `bunsho operator init <username>` first")]
@@ -18,7 +20,7 @@ pub enum TokenError {
     DuplicateName,
     #[error("expected one or both scopes: read, write")]
     InvalidScopes,
-    #[error("expires-days must be positive")]
+    #[error("expires-days must be between 1 and {MAX_EXPIRES_DAYS}")]
     InvalidExpiry,
     #[error("token not found or already revoked")]
     NotFound,
@@ -129,7 +131,7 @@ pub async fn create_token_for(
     if scopes.is_empty() {
         return Err(TokenError::InvalidScopes);
     }
-    if expires_days.is_some_and(|days| days <= 0) {
+    if expires_days.is_some_and(|days| !(1..=MAX_EXPIRES_DAYS).contains(&days)) {
         return Err(TokenError::InvalidExpiry);
     }
     let secret = TokenSecret(format!("{PREFIX}{}", new_token()));

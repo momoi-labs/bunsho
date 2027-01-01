@@ -224,3 +224,27 @@ async fn snippets_are_plain_text_with_only_real_matches_highlighted(pool: PgPool
         input
     );
 }
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn archived_hits_only_when_asked(pool: PgPool) {
+    topic(&pool, "kept", &fields("Lantern kept")).await;
+    topic(&pool, "gone", &fields("Lantern gone")).await;
+    archive_entry(&pool, "gone").await.unwrap();
+    let live = search(&pool, "lantern", &Filters::default()).await.unwrap();
+    assert_eq!(
+        live.iter().map(|h| h.slug.as_str()).collect::<Vec<_>>(),
+        ["kept"]
+    );
+    let all = Filters {
+        include_archived: true,
+        ..Filters::default()
+    };
+    let mut hits = search(&pool, "lantern", &all).await.unwrap();
+    hits.sort_by(|a, b| a.slug.cmp(&b.slug));
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.slug.as_str(), h.archived_at.is_some()))
+            .collect::<Vec<_>>(),
+        [("gone", true), ("kept", false)]
+    );
+}
