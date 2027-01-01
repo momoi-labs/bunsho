@@ -71,6 +71,8 @@ pub struct Hit {
     #[serde(skip)]
     pub revision_no: i64,
     #[serde(skip)]
+    pub archived_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
     #[sqlx(skip)]
     pub snippet_segments: Vec<SnippetSegment>,
 }
@@ -93,7 +95,7 @@ pub async fn search(
                     + 0.25::real * similarity(title, $1)
                     + CASE WHEN tags @> ARRAY[$1] THEN 1::real ELSE 0::real END AS rank
              FROM entries, websearch_to_tsquery('simple', $1) AS q
-             WHERE archived_at IS NULL
+             WHERE ($7 OR archived_at IS NULL)
                AND (search_doc @@ q OR title % $1 OR tags @> ARRAY[$1])
                AND ($2::entry_type IS NULL OR entry_type = $2)
                AND ($3::entry_status IS NULL OR status = $3)
@@ -102,7 +104,7 @@ pub async fn search(
              LIMIT $5 OFFSET $6
          )
          SELECT e.id, e.slug, e.entry_type, e.title, e.summary, e.status, e.tags, e.updated_at,
-                e.revision_no, r.rank,
+                e.revision_no, e.archived_at, r.rank,
                 ts_headline('simple',
                     translate(concat_ws(' ', e.title, e.summary, e.rationale, e.content), '\u{e000}\u{e001}', ''),
                     r.q, 'MaxFragments=2, StartSel=\u{e000}, StopSel=\u{e001}') AS snippet
@@ -115,6 +117,7 @@ pub async fn search(
     .bind(filters.tag)
     .bind(filters.row_limit())
     .bind(filters.row_offset())
+    .bind(filters.include_archived)
     .fetch_all(pool)
     .await?;
     for hit in &mut hits {

@@ -224,6 +224,8 @@ pub enum EntryError {
     LinkExists,
     #[error("link not found")]
     LinkNotFound,
+    #[error("an entry with this slug already exists")]
+    SlugExists,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
 }
@@ -331,6 +333,25 @@ pub async fn upsert_entry(
     }
     let entry = replace_fields(&mut tx, current.id, &fields).await?;
     commit_revision(tx, entry, actor, change_note).await
+}
+
+pub async fn create_entry(
+    pool: &PgPool,
+    slug: &str,
+    entry_type: EntryType,
+    fields: &Fields,
+    actor: Actor<'_>,
+    change_note: &str,
+) -> Result<Entry, EntryError> {
+    validate_change(slug, actor, change_note)?;
+    let fields = fields.normalized();
+    fields.validate_text()?;
+    validate_fields(entry_type, &fields)?;
+    let mut tx = pool.begin().await?;
+    let created = try_insert(&mut tx, slug, entry_type, &fields, actor)
+        .await?
+        .ok_or(EntryError::SlugExists)?;
+    commit_revision(tx, created, actor, change_note).await
 }
 
 fn validate_fields(entry_type: EntryType, fields: &Fields) -> Result<(), EntryError> {

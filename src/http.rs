@@ -130,6 +130,7 @@ impl From<EntryError> for ApiError {
             TypeConflict => Self(StatusCode::CONFLICT, "type_conflict"),
             ArchivedConflict => Self(StatusCode::CONFLICT, "archived"),
             LinkExists => Self(StatusCode::CONFLICT, "link_exists"),
+            SlugExists => Self(StatusCode::CONFLICT, "slug_exists"),
             Database(err) => Self::internal(err),
         }
     }
