@@ -18,7 +18,7 @@ use crate::auth::Auth;
 use crate::config::PublicUrl;
 use crate::{api, mcp, ui};
 
-const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
+const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
                    base-uri 'none'; frame-ancestors 'none'";
 
 /// Build the whole application.
@@ -37,12 +37,21 @@ pub fn router(
     );
     let mcp = mcp::router(pool.clone(), public_url, trusted_proxies.clone());
     let auth = Auth::new(pool.clone(), public_url.is_secure())?;
-    let limits = RouteLimits::new(vec![RouteRule::new(
-        Method::POST,
-        "/login",
-        20,
-        Duration::from_mins(15),
-    )]);
+    let limits = RouteLimits::new(vec![
+        RouteRule::new(Method::POST, "/login", 20, Duration::from_mins(15)),
+        RouteRule::new(
+            Method::POST,
+            "/settings/password",
+            20,
+            Duration::from_mins(15),
+        ),
+        RouteRule::new(
+            Method::POST,
+            "/settings/tokens",
+            30,
+            Duration::from_mins(15),
+        ),
+    ]);
     let protect = ProtectConfig::new(
         [public_url.origin()],
         trusted_proxies,
@@ -55,7 +64,7 @@ pub fn router(
     .with_route_limits(Arc::new(limits));
 
     let browser = Router::new()
-        .fallback_service(TowerService::new(ui::router(auth)))
+        .fallback_service(TowerService::new(ui::router(auth, pool.clone())))
         .layer(ProtectLayer::new(protect));
 
     Ok(Router::new()
