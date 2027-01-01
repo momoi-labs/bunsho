@@ -46,7 +46,7 @@ pub async fn search(
                AND ($3::entry_status IS NULL OR status = $3)
                AND ($4::text IS NULL OR tags @> ARRAY[$4])
              ORDER BY rank DESC, updated_at DESC, id DESC
-             LIMIT $5
+             LIMIT $5 OFFSET $6
          )
          SELECT e.id, e.slug, e.entry_type, e.title, e.summary, e.status, e.tags, e.updated_at, r.rank,
                 ts_headline('simple', concat_ws(' ', e.title, e.summary, e.rationale, e.content),
@@ -59,6 +59,7 @@ pub async fn search(
     .bind(filters.status)
     .bind(filters.tag)
     .bind(filters.row_limit())
+    .bind(filters.row_offset())
     .fetch_all(pool)
     .await?)
 }

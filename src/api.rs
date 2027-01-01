@@ -154,6 +154,7 @@ async fn list(
         status: query.status,
         tag: query.tag.as_deref(),
         limit: query.limit,
+        offset: None,
         include_archived: query.include_archived,
     };
     Ok(Json(entries::list_entries(&pool, &filters).await?))
@@ -180,6 +181,7 @@ async fn search_entries(
         status: query.status,
         tag: query.tag.as_deref(),
         limit: query.limit,
+        offset: None,
         include_archived: false,
     };
     Ok(Json(search::search(&pool, &query.q, &filters).await?))
