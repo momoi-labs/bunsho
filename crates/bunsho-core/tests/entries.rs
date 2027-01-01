@@ -7,6 +7,11 @@ use sqlx::PgPool;
 
 #[test]
 fn slug_is_one_or_more_lowercase_alphanumeric_components() {
+    validate_slug(&"a".repeat(128)).unwrap();
+    assert!(matches!(
+        validate_slug(&"a".repeat(129)),
+        Err(EntryError::InvalidSlug)
+    ));
     for slug in ["a", "1984", "one-2-three", "a0b"] {
         validate_slug(slug).unwrap();
     }
@@ -19,6 +24,28 @@ fn slug_is_one_or_more_lowercase_alphanumeric_components() {
             "{slug:?}"
         );
     }
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn tag_limits_count_characters_and_preserve_the_previous_revision(pool: PgPool) {
+    let mut input = fields("Orbit");
+    input.tags = vec!["é".repeat(64); 50];
+    let first = topic(&pool, "orbit", &input).await;
+    for tags in [vec!["é".repeat(65)], vec!["moon".into(); 51]] {
+        input.tags = tags;
+        let result = upsert_entry(
+            &pool,
+            "orbit",
+            EntryType::Topic,
+            &input,
+            Actor::Token("writer"),
+            "",
+        )
+        .await;
+        assert!(matches!(result, Err(EntryError::InvalidTags)));
+    }
+    assert_eq!(get_entry(&pool, "orbit").await.unwrap(), first);
+    assert_eq!(list_revisions(&pool, "orbit").await.unwrap().len(), 1);
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]

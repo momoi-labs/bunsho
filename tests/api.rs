@@ -260,10 +260,39 @@ async fn api_root_and_unknown_routes_stay_inside_authentication(pool: PgPool) {
         let body = call(&app, &raw, Request::get(path), Value::Null, 404).await;
         assert_eq!(body, json!({"error":"not_found"}));
     }
-    call(&app, &raw, Request::post(ENTRIES), Value::Null, 405).await;
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn internal_errors_are_logged_without_credentials(pool: PgPool) {
+    use std::sync::Mutex;
+    use tracing_subscriber::fmt::MakeWriter;
+
+    static LOG: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    let (app, raw) = setup(&pool).await;
+    let hash: String = sqlx::query_scalar("SELECT encode(token_hash, 'hex') FROM api_tokens")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ALTER TABLE entries RENAME TO unavailable_entries")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::ERROR)
+        .with_writer(|| LOG.make_writer())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+    for path in [ENTRIES, EXPORT] {
+        let error = call(&app, &raw, Request::get(path), Value::Null, 500).await;
+        assert_eq!(error, json!({"error":"internal_error"}));
+    }
     pool.close().await;
     let error = call(&app, &raw, Request::get(ENTRIES), Value::Null, 500).await;
     assert_eq!(error, json!({"error":"internal_error"}));
+    let log = String::from_utf8(LOG.lock().unwrap().clone()).unwrap();
+    assert_eq!(log.matches("API request failed").count(), 3);
+    assert!(!log.contains(&raw));
+    assert!(!log.contains(&hash));
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
@@ -444,6 +473,59 @@ async fn lists_and_search_apply_defaults_and_caps(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn oversized_slugs_and_tags_are_bad_requests(pool: PgPool) {
+    let (app, raw) = setup(&pool).await;
+    let path = format!("{ENTRIES}/{}", "a".repeat(3000));
+    let error = call(&app, &raw, Request::put(path), topic("Orbit"), 400).await;
+    assert_eq!(error, json!({"error":"invalid_slug"}));
+    for tags in [vec!["a".repeat(3000)], vec!["moon".into(); 51]] {
+        let mut entry = topic("Orbit");
+        entry["tags"] = json!(tags);
+        let error = call(&app, &raw, Request::put(TOPIC), entry, 400).await;
+        assert_eq!(error, json!({"error":"invalid_tags"}));
+    }
+    assert_eq!(get(&app, &raw, ENTRIES).await, json!([]));
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn search_vector_overflow_below_the_body_limit_returns_413(pool: PgPool) {
+    let (app, raw) = setup(&pool).await;
+    let mut entry = topic("Orbit");
+    let words: String = (0..120_000).map(|n| format!("{n:06} ")).collect();
+    entry["content"] = Value::String(words);
+    assert!(entry.to_string().len() < 1024 * 1024);
+    let error = call(&app, &raw, Request::put(TOPIC), entry.clone(), 413).await;
+    assert_eq!(error, json!({"error":"payload_too_large"}));
+    assert_eq!(get(&app, &raw, ENTRIES).await, json!([]));
+    let first = call(&app, &raw, Request::put(TOPIC), topic("Original"), 200).await;
+    let error = call(&app, &raw, Request::put(TOPIC), entry, 413).await;
+    assert_eq!(error, json!({"error":"payload_too_large"}));
+    assert_eq!(get(&app, &raw, TOPIC).await, first);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn framework_rejections_use_snake_case_error_codes(pool: PgPool) {
+    let (app, raw) = setup(&pool).await;
+    for path in [
+        "/api/v1/entries?q=moon",
+        "/api/v1/search?q=moon&include_archived=true",
+        "/api/v1/entries?limit=bad",
+    ] {
+        let error = call(&app, &raw, Request::get(path), Value::Null, 400).await;
+        assert_eq!(error, json!({"error":"bad_request"}));
+    }
+    let error = call(&app, &raw, Request::post(ENTRIES), Value::Null, 405).await;
+    assert_eq!(error, json!({"error":"method_not_allowed"}));
+    let error = call(&app, &raw, Request::put(TOPIC), Value::Null, 415).await;
+    assert_eq!(error, json!({"error":"unsupported_media_type"}));
+    let error = call(&app, &raw, Request::put(TOPIC), json!({}), 422).await;
+    assert_eq!(error, json!({"error":"unprocessable_entity"}));
+    let large = topic(&"x".repeat(1024 * 1024));
+    let error = call(&app, &raw, Request::put(TOPIC), large, 413).await;
+    assert_eq!(error, json!({"error":"payload_too_large"}));
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn invalid_input_and_missing_data_return_json_errors(pool: PgPool) {
     let (app, raw) = setup(&pool).await;
     for req in [
@@ -463,7 +545,6 @@ async fn invalid_input_and_missing_data_return_json_errors(pool: PgPool) {
         Request::get("/api/v1/search?q=x%00y"),
         Request::get("/api/v1/search?q=x&tag=%00"),
         Request::get("/api/v1/entries?tag=%00"),
-        Request::get("/api/v1/entries?limit=bad"),
         Request::post("/api/v1/entries/orbit/restore/bad"),
     ] {
         call(&app, &raw, req, Value::Null, 400).await;
@@ -489,13 +570,10 @@ async fn invalid_input_and_missing_data_return_json_errors(pool: PgPool) {
     ] {
         call(&app, &raw, Request::put(TOPIC), invalid, 400).await;
     }
-    call(&app, &raw, Request::put(TOPIC), json!({}), 422).await;
     for req in [Request::put(TOPIC), Request::post(RESTORE)] {
         let req = bearer(req, &raw).header(header::CONTENT_TYPE, "application/json");
         expect(send(&app, PEER, req, "{").await, 400).await;
     }
-    let large = topic(&"x".repeat(1024 * 1024));
-    call(&app, &raw, Request::put(TOPIC), large, 413).await;
     call(&app, &raw, Request::put(TOPIC), topic("Orbit"), 200).await;
     let mut changed = topic("Orbit");
     changed["entry_type"] = json!("decision");

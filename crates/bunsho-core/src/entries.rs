@@ -6,6 +6,10 @@ use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 
+const MAX_SLUG_LEN: usize = 128;
+const MAX_TAG_CHARS: usize = 64;
+const MAX_TAGS: usize = 50;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Deserialize, Serialize)]
 #[sqlx(type_name = "entry_type", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +49,14 @@ pub struct Fields {
 
 impl Fields {
     fn validate_text(&self) -> Result<(), EntryError> {
+        if self.tags.len() > MAX_TAGS
+            || self
+                .tags
+                .iter()
+                .any(|tag| tag.chars().count() > MAX_TAG_CHARS)
+        {
+            return Err(EntryError::InvalidTags);
+        }
         for value in [&self.title, &self.summary, &self.content, &self.rationale]
             .into_iter()
             .chain(&self.tags)
@@ -149,8 +161,14 @@ impl Filters<'_> {
 
 #[derive(Debug, thiserror::Error)]
 pub enum EntryError {
-    #[error("a slug must contain lowercase ASCII letters or digits separated by single hyphens")]
+    #[error(
+        "a slug must be at most {MAX_SLUG_LEN} characters and contain lowercase ASCII letters or digits separated by single hyphens"
+    )]
     InvalidSlug,
+    #[error("an entry can have at most {MAX_TAGS} tags of at most {MAX_TAG_CHARS} characters each")]
+    InvalidTags,
+    #[error("entry is too large to index")]
+    TooLarge,
     #[error("text cannot contain a NUL byte")]
     InvalidText,
     #[error("entry title is blank")]
@@ -183,12 +201,14 @@ pub(crate) fn validate_text(value: &str) -> Result<(), EntryError> {
 }
 
 pub fn validate_slug(slug: &str) -> Result<(), EntryError> {
-    if slug.split('-').all(|part| {
-        !part.is_empty()
-            && part
-                .bytes()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    }) {
+    if slug.len() <= MAX_SLUG_LEN
+        && slug.split('-').all(|part| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+    {
         Ok(())
     } else {
         Err(EntryError::InvalidSlug)
@@ -286,13 +306,22 @@ fn validate_fields(entry_type: EntryType, fields: &Fields) -> Result<(), EntryEr
     Ok(())
 }
 
+fn entry_write_error(err: sqlx::Error) -> EntryError {
+    if let sqlx::Error::Database(db) = &err
+        && db.code().as_deref() == Some("54000")
+    {
+        return EntryError::TooLarge;
+    }
+    EntryError::Database(err)
+}
+
 async fn try_insert(
     conn: &mut PgConnection,
     slug: &str,
     entry_type: EntryType,
     fields: &Fields,
     actor: Actor<'_>,
-) -> Result<Option<Entry>, sqlx::Error> {
+) -> Result<Option<Entry>, EntryError> {
     sqlx::query_as(
         "INSERT INTO entries (slug, entry_type, title, summary, content, rationale, status,
                               tags, source_thread, skill_ref, created_by)
@@ -312,13 +341,14 @@ async fn try_insert(
     .bind(actor.operator_name())
     .fetch_optional(conn)
     .await
+    .map_err(entry_write_error)
 }
 
 async fn replace_fields(
     conn: &mut PgConnection,
     id: Uuid,
     fields: &Fields,
-) -> Result<Entry, sqlx::Error> {
+) -> Result<Entry, EntryError> {
     sqlx::query_as(
         "UPDATE entries SET title = $2, summary = $3, content = $4, rationale = $5,
                 status = $6, tags = $7, source_thread = $8, skill_ref = $9,
@@ -336,6 +366,7 @@ async fn replace_fields(
     .bind(&fields.skill_ref)
     .fetch_one(conn)
     .await
+    .map_err(entry_write_error)
 }
 
 async fn commit_revision(
@@ -416,6 +447,7 @@ pub async fn restore_revision(
     let mut tx = pool.begin().await?;
     let current = lock_entry(&mut tx, slug).await?;
     let previous = revision(&mut tx, current.id, number).await?;
+    previous.fields.validate_text()?;
     let restored = replace_fields(&mut tx, current.id, &previous.fields).await?;
     commit_revision(tx, restored, actor, change_note).await
 }
