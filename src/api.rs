@@ -115,7 +115,7 @@ async fn authenticate(
         .ok_or(ApiError::UNAUTHORIZED)?;
     let token = verify_token(&pool, raw)
         .await
-        .map_err(|_| ApiError::INTERNAL)?
+        .map_err(ApiError::internal)?
         .ok_or(ApiError::UNAUTHORIZED)?;
     req.extensions_mut().insert(Arc::new(token));
     Ok(next.run(req).await)
@@ -144,8 +144,16 @@ async fn secure_response(State(secure): State<bool>, mut response: Response) -> 
             .get(header::CONTENT_TYPE)
             .is_some_and(|value| value == "application/json")
     {
-        let error = ApiError(status, status.canonical_reason().unwrap_or("error")).into_response();
-        *response.body_mut() = error.into_body();
+        let error = match status {
+            StatusCode::BAD_REQUEST => ApiError(status, "bad_request"),
+            StatusCode::METHOD_NOT_ALLOWED => ApiError(status, "method_not_allowed"),
+            StatusCode::PAYLOAD_TOO_LARGE => ApiError::TOO_LARGE,
+            StatusCode::UNSUPPORTED_MEDIA_TYPE => ApiError(status, "unsupported_media_type"),
+            StatusCode::UNPROCESSABLE_ENTITY => ApiError(status, "unprocessable_entity"),
+            StatusCode::INTERNAL_SERVER_ERROR => ApiError::internal("framework rejection"),
+            _ => ApiError(status, "error"),
+        };
+        *response.body_mut() = error.into_response().into_body();
         response.headers_mut().remove(header::CONTENT_LENGTH);
         response.headers_mut().insert(
             header::CONTENT_TYPE,
@@ -185,7 +193,12 @@ struct ApiError(StatusCode, &'static str);
 
 impl ApiError {
     const UNAUTHORIZED: Self = Self(StatusCode::UNAUTHORIZED, "unauthorized");
-    const INTERNAL: Self = Self(StatusCode::INTERNAL_SERVER_ERROR, "internal_error");
+    const TOO_LARGE: Self = Self(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large");
+
+    fn internal(err: impl std::fmt::Display) -> Self {
+        tracing::error!(error = %err, "API request failed");
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "internal_error")
+    }
 }
 
 impl IntoResponse for ApiError {
@@ -203,6 +216,8 @@ impl From<EntryError> for ApiError {
         use EntryError::*;
         match error {
             InvalidSlug => Self(StatusCode::BAD_REQUEST, "invalid_slug"),
+            InvalidTags => Self(StatusCode::BAD_REQUEST, "invalid_tags"),
+            TooLarge => Self::TOO_LARGE,
             InvalidText => Self(StatusCode::BAD_REQUEST, "invalid_text"),
             BlankTitle => Self(StatusCode::BAD_REQUEST, "blank_title"),
             InvalidIdeaStatus => Self(StatusCode::BAD_REQUEST, "invalid_idea_status"),
@@ -211,7 +226,7 @@ impl From<EntryError> for ApiError {
             TypeConflict => Self(StatusCode::CONFLICT, "type_conflict"),
             ArchivedConflict => Self(StatusCode::CONFLICT, "archived"),
             LinkExists => Self(StatusCode::CONFLICT, "link_exists"),
-            Database(_) => Self::INTERNAL,
+            Database(err) => Self::internal(err),
         }
     }
 }
@@ -221,6 +236,7 @@ async fn not_found() -> ApiError {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ListQuery {
     #[serde(alias = "type")]
     entry_type: Option<EntryType>,
@@ -229,36 +245,46 @@ struct ListQuery {
     limit: Option<u32>,
     #[serde(default)]
     include_archived: bool,
-    #[serde(default)]
-    q: String,
-}
-
-impl ListQuery {
-    fn filters(&self) -> Filters<'_> {
-        Filters {
-            entry_type: self.entry_type,
-            status: self.status,
-            tag: self.tag.as_deref(),
-            limit: self.limit,
-            include_archived: self.include_archived,
-        }
-    }
 }
 
 async fn list(
     State(pool): State<PgPool>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<Entry>>, ApiError> {
-    Ok(Json(entries::list_entries(&pool, &query.filters()).await?))
+    let filters = Filters {
+        entry_type: query.entry_type,
+        status: query.status,
+        tag: query.tag.as_deref(),
+        limit: query.limit,
+        include_archived: query.include_archived,
+    };
+    Ok(Json(entries::list_entries(&pool, &filters).await?))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchQuery {
+    #[serde(default)]
+    q: String,
+    #[serde(alias = "type")]
+    entry_type: Option<EntryType>,
+    status: Option<Status>,
+    tag: Option<String>,
+    limit: Option<u32>,
 }
 
 async fn search_entries(
     State(pool): State<PgPool>,
-    Query(query): Query<ListQuery>,
+    Query(query): Query<SearchQuery>,
 ) -> Result<Json<Vec<Hit>>, ApiError> {
-    Ok(Json(
-        search::search(&pool, &query.q, &query.filters()).await?,
-    ))
+    let filters = Filters {
+        entry_type: query.entry_type,
+        status: query.status,
+        tag: query.tag.as_deref(),
+        limit: query.limit,
+        include_archived: false,
+    };
+    Ok(Json(search::search(&pool, &query.q, &filters).await?))
 }
 
 #[derive(Deserialize)]
@@ -396,7 +422,7 @@ async fn remove_link(
 }
 
 async fn export(State(pool): State<PgPool>) -> Result<impl IntoResponse, ApiError> {
-    let bytes = export_zip(&pool).await.map_err(|_| ApiError::INTERNAL)?;
+    let bytes = export_zip(&pool).await.map_err(ApiError::internal)?;
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),
