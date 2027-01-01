@@ -345,3 +345,225 @@ async fn reset_password_reads_one_line_and_revokes_every_session(pool: PgPool) {
         StatusCode::UNAUTHORIZED
     );
 }
+
+fn cookie_of(response: &Response) -> String {
+    set_cookie(response.headers())
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+fn location(response: &Response) -> &str {
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+const XSS: &str = "%3Cscript%3Ealert(1)%3C%2Fscript%3E%3Cimg+src%3Dx+onerror%3Dalert(1)%3E";
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_of(&sign_in(&app, PASSWORD).await);
+
+    let home = get(&app, "/", &cookie).await;
+    assert_eq!(
+        home.headers()[header::CONTENT_SECURITY_POLICY],
+        "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
+         base-uri 'none'; frame-ancestors 'none'"
+    );
+    let html = text(home).await;
+    assert!(html.contains("No entries yet"), "{html}");
+    assert!(!html.contains("<table"));
+    assert!(!html.contains("<script"));
+    assert!(!html.contains("style="));
+
+    let blank = format!("slug=first&entry_type=topic&title=+&status=spark&content={XSS}");
+    let refused = submit(&app, "/entries/new", &cookie, blank).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = text(refused).await;
+    assert!(html.contains("Title cannot be blank."), "{html}");
+    assert!(
+        html.contains("&lt;script&gt;alert(1)&lt;/script&gt;"),
+        "{html}"
+    );
+    assert!(!html.contains("<script>"));
+
+    let reserved = "slug=new&entry_type=topic&title=T&status=spark&content=x".to_owned();
+    let refused = submit(&app, "/entries/new", &cookie, reserved).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let form = format!(
+        "slug=first&entry_type=topic&title=Primeiro+tema&status=spark&rationale=Porque+sim\
+         &content={XSS}&tags=a%2C+b%2C+&change_note=created"
+    );
+    let created = submit(&app, "/entries/new", &cookie, form).await;
+    assert_eq!(created.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&created), "/entries/first");
+
+    let detail = text(get(&app, "/entries/first", &cookie).await).await;
+    assert!(detail.contains("Porque sim"));
+    assert!(
+        detail.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{detail}"
+    );
+    assert!(detail.contains("aria-current=\"page\""));
+
+    let edit = "title=Primeiro+tema&status=testing&rationale=Porque+sim&content=new+body\
+                &tags=a&change_note=second"
+        .to_owned();
+    let edited = submit(&app, "/entries/first/edit", &cookie, edit).await;
+    assert_eq!(edited.status(), StatusCode::SEE_OTHER);
+
+    let history = text(get(&app, "/entries/first?tab=history", &cookie).await).await;
+    assert!(history.contains("operator:seba"), "{history}");
+    assert!(history.contains("data-change=\"added\""), "{history}");
+    assert!(history.contains("Changes from r1 to r2"));
+
+    let restored = submit(
+        &app,
+        "/entries/first/revisions/1/restore",
+        &cookie,
+        "change_note=back".to_owned(),
+    )
+    .await;
+    assert_eq!(restored.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&restored), "/entries/first?tab=history");
+    let revisions = bunsho_core::entries::list_revisions(&pool, "first")
+        .await
+        .unwrap();
+    assert_eq!(revisions.len(), 3);
+
+    let search = text(get(&app, "/?q=primeiro", &cookie).await).await;
+    assert!(search.contains("<mark>"), "{search}");
+    let empty = text(get(&app, "/?q=zzzzqqq", &cookie).await).await;
+    assert!(empty.contains("No entries match your filters."));
+    assert!(empty.contains("Clear"));
+
+    let archived = submit(&app, "/entries/first/archive", &cookie, String::new()).await;
+    assert_eq!(archived.status(), StatusCode::SEE_OTHER);
+    let refused = submit(
+        &app,
+        "/entries/first/edit",
+        &cookie,
+        "title=X&status=spark".to_owned(),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let unarchived = submit(&app, "/entries/first/unarchive", &cookie, String::new()).await;
+    assert_eq!(unarchived.status(), StatusCode::SEE_OTHER);
+
+    for path in [
+        "/entries/new",
+        "/entries/first/edit",
+        "/entries/first/archive",
+        "/entries/first/links",
+        "/settings/tokens",
+        "/settings/password",
+    ] {
+        let cross_site = Request::post(path)
+            .header("sec-fetch-site", "cross-site")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, &cookie);
+        let response = send(&app, cross_site, String::new()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn settings_show_a_token_once_and_revoke_it(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_of(&sign_in(&app, PASSWORD).await);
+
+    for path in ["/settings/tokens", "/settings/password"] {
+        let fallback = get(&app, path, &cookie).await;
+        assert_eq!(fallback.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(location(&fallback), "/settings");
+    }
+
+    let created = submit(
+        &app,
+        "/settings/tokens",
+        &cookie,
+        "name=ci&read=on".to_owned(),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let cache: Vec<_> = created
+        .headers()
+        .get_all(header::CACHE_CONTROL)
+        .iter()
+        .collect();
+    assert_eq!(cache, ["private, no-store"]);
+    let html = text(created).await;
+    let start = html.find("bnsh_").expect("secret shown");
+    let secret: String = html[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .collect();
+    let again = text(get(&app, "/settings", &cookie).await).await;
+    assert!(!again.contains(&secret));
+
+    let duplicate = submit(
+        &app,
+        "/settings/tokens",
+        &cookie,
+        "name=ci&read=on".to_owned(),
+    )
+    .await;
+    assert_eq!(duplicate.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let bearer = |secret: &str| {
+        Request::get("/api/v1/entries").header(header::AUTHORIZATION, format!("Bearer {secret}"))
+    };
+    assert_eq!(
+        send(&app, bearer(&secret), String::new()).await.status(),
+        StatusCode::OK
+    );
+
+    let id = bunsho_core::tokens::list_tokens(&pool).await.unwrap()[0].id;
+    let revoked = submit(
+        &app,
+        &format!("/settings/tokens/{id}/revoke"),
+        &cookie,
+        String::new(),
+    )
+    .await;
+    assert_eq!(revoked.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        send(&app, bearer(&secret), String::new()).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let recreated = submit(
+        &app,
+        "/settings/tokens",
+        &cookie,
+        "name=ci&write=on".to_owned(),
+    )
+    .await;
+    assert_eq!(recreated.status(), StatusCode::OK);
+
+    let other = cookie_of(&sign_in(&app, PASSWORD).await);
+    let mismatch = "current_password=x&new_password=abc&confirm_password=abd".to_owned();
+    let refused = submit(&app, "/settings/password", &cookie, mismatch).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!text(refused).await.contains("abd"));
+
+    let change = format!(
+        "current_password={}&new_password=another+long+password&confirm_password=another+long+password",
+        PASSWORD.replace(' ', "+")
+    );
+    let changed = submit(&app, "/settings/password", &cookie, change).await;
+    assert_eq!(changed.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&changed), "/settings?password=updated");
+    assert_eq!(
+        get(&app, "/settings", &cookie).await.status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        get(&app, "/settings", &other).await.status(),
+        StatusCode::SEE_OTHER
+    );
+    let wrong = "current_password=nope&new_password=another+long+password&confirm_password=another+long+password".to_owned();
+    let refused = submit(&app, "/settings/password", &cookie, wrong).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
