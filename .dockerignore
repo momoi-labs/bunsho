@@ -1,0 +1,14 @@
+*
+!Cargo.toml
+!Cargo.lock
+!crates/
+!src/
+!migrations/
+!assets/
+**/.git
+**/target
+**/.env*
+**/*.secret
+**/*.pem
+**/*.key
+**/.DS_Store
