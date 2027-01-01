@@ -14,8 +14,11 @@ mise run operator-init seba   # asks for a password of 12 characters or more
 mise run dev                  # http://localhost:3000
 ```
 
-`operator-init` works once. To start over, delete the local database with
-`mise run down -v`.
+`operator-init` works once. If you lose the password, run
+`cargo run -- operator reset-password seba` and enter the new password twice.
+For recovery without a terminal, pipe one line from a secret manager to
+`bunsho operator reset-password seba --password-stdin`. A reset signs out all
+browser sessions and leaves API tokens unchanged.
 
 ## Connect an MCP client
 
@@ -96,6 +99,7 @@ CI runs the same command.
 | --- | --- |
 | `bunsho migrate` | Applies pending migrations. `serve` never does it for you. |
 | `bunsho operator init <username>` | Creates the operator. |
+| `bunsho operator reset-password <username> [--password-stdin]` | Sets a new password and revokes all browser sessions. |
 | `bunsho serve` | Serves the UI, `/api/v1`, `/mcp`, `/healthz` (process is up) and `/readyz` (database answers). |
 
 | Variable | Required | Meaning |

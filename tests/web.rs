@@ -1,4 +1,6 @@
+use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::process::{Command, Stdio};
 
 use axum::Router;
 use axum::body::Body;
@@ -6,11 +8,14 @@ use axum::extract::ConnectInfo;
 use axum::http::request::Builder;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::response::Response;
+use bunsho::auth::{Auth, PasswordChange};
 use bunsho::server;
 use bunsho_core::operator;
 use http_body_util::BodyExt;
 use makami::axum::TrustedProxies;
-use sqlx::PgPool;
+use makami::password::{PasswordError, generate_temp_password};
+use makami::postgres::StoreError;
+use sqlx::{ConnectOptions, PgPool, types::Uuid};
 use tower::ServiceExt;
 
 const PASSWORD: &str = "correct horse battery";
@@ -219,4 +224,124 @@ async fn readiness_follows_the_database(pool: PgPool) {
     let status = get(&app, "/readyz", "").await.status();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(get(&app, "/healthz", "").await.status(), StatusCode::OK);
+}
+
+async fn session(app: &Router) -> HeaderMap {
+    let response = sign_in(app, PASSWORD).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        cookie_pair(response.headers()).parse().unwrap(),
+    );
+    headers
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn password_change_checks_current_password_and_backs_off(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let auth = Auth::new(pool, false).unwrap();
+    let headers = session(&app).await;
+    let id = auth.operator(&headers).await.unwrap().unwrap().id;
+    let new = generate_temp_password();
+    assert_eq!(
+        auth.change_password(id, "wrong".into(), new.clone(), &headers, Some(LOCALHOST))
+            .await
+            .unwrap(),
+        PasswordChange::Refused
+    );
+    assert!(matches!(
+        auth.change_password(id, PASSWORD.into(), new, &headers, Some(LOCALHOST))
+            .await,
+        Err(StoreError::RateLimited(_))
+    ));
+    let other = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+    assert!(matches!(
+        auth.change_password(
+            id,
+            PASSWORD.into(),
+            "12345678901".into(),
+            &headers,
+            Some(other)
+        )
+        .await,
+        Err(StoreError::Password(PasswordError::TooShort {
+            min_len: 12
+        }))
+    ));
+    assert!(auth.operator(&headers).await.unwrap().is_some());
+    assert_eq!(
+        sign_in(&app, PASSWORD).await.status(),
+        StatusCode::SEE_OTHER
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn password_change_requires_and_keeps_only_the_callers_live_session(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let auth = Auth::new(pool, false).unwrap();
+    let current = session(&app).await;
+    let second = session(&app).await;
+    let id = auth.operator(&current).await.unwrap().unwrap().id;
+    let new = generate_temp_password();
+    for (owner, headers) in [(Uuid::nil(), &current), (id, &HeaderMap::new())] {
+        assert_eq!(
+            auth.change_password(owner, PASSWORD.into(), new.clone(), headers, None)
+                .await
+                .unwrap(),
+            PasswordChange::Refused
+        );
+    }
+    assert_eq!(
+        auth.change_password(id, PASSWORD.into(), new.clone(), &current, None)
+            .await
+            .unwrap(),
+        PasswordChange::Changed
+    );
+    assert_eq!(auth.operator(&current).await.unwrap().unwrap().id, id);
+    assert!(auth.operator(&second).await.unwrap().is_none());
+    assert_eq!(
+        auth.change_password(id, new.clone(), PASSWORD.into(), &second, None)
+            .await
+            .unwrap(),
+        PasswordChange::Refused
+    );
+    assert_eq!(sign_in(&app, &new).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        sign_in(&app, PASSWORD).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn reset_password_reads_one_line_and_revokes_every_session(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let auth = Auth::new(pool.clone(), false).unwrap();
+    let sessions = [session(&app).await, session(&app).await];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_bunsho"))
+        .args(["operator", "reset-password", "Seba", "--password-stdin"])
+        .env(
+            "DATABASE_URL",
+            pool.connect_options().to_url_lossy().as_str(),
+        )
+        .env("RUST_LOG", "trace")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let new = format!(" {} ", generate_temp_password());
+    write!(child.stdin.take().unwrap(), "{new}\r\nignored\n").unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    for stream in [&output.stdout, &output.stderr] {
+        assert!(!String::from_utf8_lossy(stream).contains(&new));
+    }
+    for headers in sessions {
+        assert!(auth.operator(&headers).await.unwrap().is_none());
+    }
+    assert_eq!(sign_in(&app, &new).await.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        sign_in(&app, PASSWORD).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
 }
