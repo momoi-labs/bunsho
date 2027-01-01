@@ -129,3 +129,24 @@ async fn verification_writes_only_when_last_use_is_missing_or_stale(pool: PgPool
         assert_eq!(before == after, minutes < 5);
     }
 }
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn disabled_operators_cannot_use_or_touch_tokens(pool: PgPool) {
+    operator::init(&pool, "seba", "correct horse battery")
+        .await
+        .unwrap();
+    let raw = create_token(&pool, "agent", &[Scope::Read], None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE admin_users SET disabled_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(verify_token(&pool, &raw).await.unwrap().is_none());
+    assert!(list_tokens(&pool).await.unwrap()[0].last_used_at.is_none());
+    sqlx::query("UPDATE admin_users SET disabled_at = NULL")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(verify_token(&pool, &raw).await.unwrap().is_some());
+}

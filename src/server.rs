@@ -16,7 +16,7 @@ use topcoat::router::tower::TowerService;
 
 use crate::auth::Auth;
 use crate::config::PublicUrl;
-use crate::ui;
+use crate::{api, ui};
 
 const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; \
                    base-uri 'none'; frame-ancestors 'none'";
@@ -30,6 +30,11 @@ pub fn router(
     public_url: &PublicUrl,
     trusted_proxies: TrustedProxies,
 ) -> Result<Router, CookieError> {
+    let api = api::router(
+        pool.clone(),
+        trusted_proxies.clone(),
+        public_url.is_secure(),
+    );
     let auth = Auth::new(pool.clone(), public_url.is_secure())?;
     let limits = RouteLimits::new(vec![RouteRule::new(
         Method::POST,
@@ -56,7 +61,8 @@ pub fn router(
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
         .with_state(pool)
-        .merge(browser))
+        .merge(browser)
+        .merge(api))
 }
 
 /// Ready means PostgreSQL answers, and answers soon.

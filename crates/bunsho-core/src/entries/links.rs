@@ -1,8 +1,10 @@
 use super::{EntryError, entry_id, validate_slug};
+use serde::{Deserialize, Serialize};
 use sqlx::types::Uuid;
 use sqlx::{FromRow, PgPool};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 #[sqlx(type_name = "link_kind", rename_all = "snake_case")]
 pub enum LinkKind {
     RelatesTo,
@@ -11,7 +13,7 @@ pub enum LinkKind {
     ImplementedBy,
 }
 
-#[derive(Debug, PartialEq, Eq, FromRow)]
+#[derive(Debug, PartialEq, Eq, FromRow, Deserialize, Serialize)]
 pub struct Link {
     pub from_slug: String,
     pub to_slug: String,

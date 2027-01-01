@@ -157,9 +157,10 @@ pub async fn verify_token(pool: &PgPool, raw: &str) -> Result<Option<VerifiedTok
     }
     Ok(sqlx::query_as(
         "WITH valid AS (
-             SELECT id, name, scopes FROM api_tokens
-             WHERE token_hash = $1 AND revoked_at IS NULL
-               AND (expires_at IS NULL OR expires_at > now())
+             SELECT t.id, t.name, t.scopes FROM api_tokens t
+             JOIN admin_users u ON u.id = t.operator_id
+             WHERE u.disabled_at IS NULL AND t.token_hash = $1 AND t.revoked_at IS NULL
+               AND (t.expires_at IS NULL OR t.expires_at > now())
          ), touched AS (
              UPDATE api_tokens SET last_used_at = now()
              WHERE id IN (SELECT id FROM valid)

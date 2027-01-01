@@ -1,12 +1,12 @@
 mod links;
 pub use links::{Link, LinkKind, add_link, list_links, remove_link};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize, Serializer};
 use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Deserialize, Serialize)]
 #[sqlx(type_name = "entry_type", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum EntryType {
@@ -16,7 +16,7 @@ pub enum EntryType {
     Learning,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type, Deserialize, Serialize)]
 #[sqlx(type_name = "entry_status", rename_all = "snake_case")]
 #[serde(rename_all = "snake_case")]
 pub enum Status {
@@ -28,41 +28,86 @@ pub enum Status {
     Killed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, FromRow)]
+#[derive(Debug, Clone, PartialEq, Eq, FromRow, Deserialize, Serialize)]
 pub struct Fields {
     pub title: String,
+    #[serde(default)]
     pub summary: String,
     pub content: String,
+    #[serde(default)]
     pub rationale: String,
     pub status: Status,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub source_thread: Option<String>,
     pub skill_ref: Option<String>,
 }
 
-#[derive(Debug, PartialEq, Eq, FromRow)]
+impl Fields {
+    fn validate_text(&self) -> Result<(), EntryError> {
+        for value in [&self.title, &self.summary, &self.content, &self.rationale]
+            .into_iter()
+            .chain(&self.tags)
+            .chain(&self.source_thread)
+            .chain(&self.skill_ref)
+        {
+            validate_text(value)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, FromRow, Serialize)]
 pub struct Entry {
+    #[serde(serialize_with = "serialize_id")]
     pub id: Uuid,
     pub slug: String,
     pub entry_type: EntryType,
     #[sqlx(flatten)]
+    #[serde(flatten)]
     pub fields: Fields,
     pub revision_no: i64,
+    #[serde(serialize_with = "serialize_optional_id")]
     pub created_by: Option<Uuid>,
+    #[serde(serialize_with = "serialize_time")]
     pub created_at: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_time")]
     pub updated_at: DateTime<Utc>,
+    #[serde(serialize_with = "serialize_optional_time")]
     pub archived_at: Option<DateTime<Utc>>,
 }
 
-#[derive(Debug, PartialEq, Eq, FromRow)]
+#[derive(Debug, PartialEq, Eq, FromRow, Serialize)]
 pub struct Revision {
+    #[serde(serialize_with = "serialize_id")]
     pub entry_id: Uuid,
     pub revision_no: i64,
     #[sqlx(flatten)]
+    #[serde(flatten)]
     pub fields: Fields,
     pub change_note: String,
     pub actor_label: String,
+    #[serde(serialize_with = "serialize_time")]
     pub created_at: DateTime<Utc>,
+}
+
+pub(crate) fn serialize_id<S: Serializer>(id: &Uuid, s: S) -> Result<S::Ok, S::Error> {
+    s.collect_str(id)
+}
+
+fn serialize_optional_id<S: Serializer>(id: &Option<Uuid>, s: S) -> Result<S::Ok, S::Error> {
+    id.map(|id| id.to_string()).serialize(s)
+}
+
+pub(crate) fn serialize_time<S: Serializer>(time: &DateTime<Utc>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(&time.to_rfc3339())
+}
+
+fn serialize_optional_time<S: Serializer>(
+    time: &Option<DateTime<Utc>>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    time.map(|t| t.to_rfc3339()).serialize(s)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +116,14 @@ pub enum Actor<'a> {
     Token(&'a str),
 }
 
-impl Actor<'_> {
+impl<'a> Actor<'a> {
+    fn operator_name(self) -> Option<&'a str> {
+        match self {
+            Self::Operator(name) => Some(name),
+            Self::Token(_) => None,
+        }
+    }
+
     fn label(self) -> String {
         match self {
             Self::Operator(username) => format!("operator:{username}"),
@@ -86,12 +138,21 @@ pub struct Filters<'a> {
     pub status: Option<Status>,
     pub tag: Option<&'a str>,
     pub limit: Option<u32>,
+    pub include_archived: bool,
+}
+
+impl Filters<'_> {
+    pub(crate) fn row_limit(&self) -> i64 {
+        i64::from(self.limit.unwrap_or(50).min(200))
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum EntryError {
     #[error("a slug must contain lowercase ASCII letters or digits separated by single hyphens")]
     InvalidSlug,
+    #[error("text cannot contain a NUL byte")]
+    InvalidText,
     #[error("entry title is blank")]
     BlankTitle,
     #[error("an idea must be spark, testing, validated or killed")]
@@ -112,6 +173,13 @@ pub enum EntryError {
     LinkNotFound,
     #[error(transparent)]
     Database(#[from] sqlx::Error),
+}
+
+pub(crate) fn validate_text(value: &str) -> Result<(), EntryError> {
+    if value.contains('\0') {
+        return Err(EntryError::InvalidText);
+    }
+    Ok(())
 }
 
 pub fn validate_slug(slug: &str) -> Result<(), EntryError> {
@@ -137,9 +205,10 @@ pub async fn get_entry(pool: &PgPool, slug: &str) -> Result<Entry, EntryError> {
 }
 
 pub async fn list_entries(pool: &PgPool, filters: &Filters<'_>) -> Result<Vec<Entry>, EntryError> {
+    validate_text(filters.tag.unwrap_or_default())?;
     Ok(sqlx::query_as(
         "SELECT * FROM entries
-         WHERE archived_at IS NULL
+         WHERE ($5 OR archived_at IS NULL)
            AND ($1::entry_type IS NULL OR entry_type = $1)
            AND ($2::entry_status IS NULL OR status = $2)
            AND ($3::text IS NULL OR tags @> ARRAY[$3])
@@ -148,7 +217,8 @@ pub async fn list_entries(pool: &PgPool, filters: &Filters<'_>) -> Result<Vec<En
     .bind(filters.entry_type)
     .bind(filters.status)
     .bind(filters.tag)
-    .bind(filters.limit.map(i64::from))
+    .bind(filters.row_limit())
+    .bind(filters.include_archived)
     .fetch_all(pool)
     .await?)
 }
@@ -165,6 +235,13 @@ async fn lock_entry(conn: &mut PgConnection, slug: &str) -> Result<Entry, EntryE
     Ok(entry)
 }
 
+fn validate_change(slug: &str, actor: Actor<'_>, change_note: &str) -> Result<(), EntryError> {
+    validate_slug(slug)?;
+    let (Actor::Operator(name) | Actor::Token(name)) = actor;
+    validate_text(name)?;
+    validate_text(change_note)
+}
+
 pub async fn upsert_entry(
     pool: &PgPool,
     slug: &str,
@@ -173,7 +250,8 @@ pub async fn upsert_entry(
     actor: Actor<'_>,
     change_note: &str,
 ) -> Result<Entry, EntryError> {
-    validate_slug(slug)?;
+    validate_change(slug, actor, change_note)?;
+    fields.validate_text()?;
     let mut tx = pool.begin().await?;
     let current = match lock_entry(&mut tx, slug).await {
         Err(EntryError::NotFound) => {
@@ -215,10 +293,6 @@ async fn try_insert(
     fields: &Fields,
     actor: Actor<'_>,
 ) -> Result<Option<Entry>, sqlx::Error> {
-    let username = match actor {
-        Actor::Operator(name) => Some(name),
-        Actor::Token(_) => None,
-    };
     sqlx::query_as(
         "INSERT INTO entries (slug, entry_type, title, summary, content, rationale, status,
                               tags, source_thread, skill_ref, created_by)
@@ -235,7 +309,7 @@ async fn try_insert(
     .bind(&fields.tags)
     .bind(&fields.source_thread)
     .bind(&fields.skill_ref)
-    .bind(username)
+    .bind(actor.operator_name())
     .fetch_optional(conn)
     .await
 }
@@ -338,7 +412,7 @@ pub async fn restore_revision(
     actor: Actor<'_>,
     change_note: &str,
 ) -> Result<Entry, EntryError> {
-    validate_slug(slug)?;
+    validate_change(slug, actor, change_note)?;
     let mut tx = pool.begin().await?;
     let current = lock_entry(&mut tx, slug).await?;
     let previous = revision(&mut tx, current.id, number).await?;

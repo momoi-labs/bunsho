@@ -1,6 +1,8 @@
 mod common;
 
-use bunsho_core::entries::{EntryType, Fields, Filters, Status, archive_entry, list_entries};
+use bunsho_core::entries::{
+    EntryError, EntryType, Fields, Filters, Status, archive_entry, list_entries,
+};
 use bunsho_core::search::search;
 use common::{fields, topic};
 use sqlx::PgPool;
@@ -94,11 +96,17 @@ async fn ties_use_timestamp_then_id_with_filters_before_limit(pool: PgPool) {
     assert_eq!(hits[0].slug, "newer");
     assert_eq!(hits[1].id, first.id.max(second.id));
     assert_eq!(hits[2].id, first.id.min(second.id));
+    let all = Filters {
+        include_archived: true,
+        ..Default::default()
+    };
+    assert_eq!(list_entries(&pool, &all).await.unwrap().len(), 4);
     let filters = Filters {
         entry_type: Some(EntryType::Topic),
         status: Some(Status::Active),
         tag: Some("red"),
         limit: Some(1),
+        include_archived: false,
     };
     let filtered = search(&pool, "orbit", &filters).await.unwrap();
     assert_eq!(filtered.len(), 1);
@@ -126,4 +134,24 @@ async fn ties_use_timestamp_then_id_with_filters_before_limit(pool: PgPool) {
     ] {
         assert!(search(&pool, "orbit", &filters).await.unwrap().is_empty());
     }
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn query_and_filter_text_reject_nul_bytes(pool: PgPool) {
+    let filters = Filters {
+        tag: Some("a\0b"),
+        ..Default::default()
+    };
+    assert!(matches!(
+        list_entries(&pool, &filters).await,
+        Err(EntryError::InvalidText)
+    ));
+    assert!(matches!(
+        search(&pool, "moon", &filters).await,
+        Err(EntryError::InvalidText)
+    ));
+    assert!(matches!(
+        search(&pool, "a\0b", &Filters::default()).await,
+        Err(EntryError::InvalidText)
+    ));
 }

@@ -290,6 +290,7 @@ dependencies = [
  "makami",
  "rpassword",
  "serde",
+ "serde_json",
  "sqlx",
  "tokio",
  "topcoat",
@@ -297,6 +298,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
+ "zip",
 ]
 
 [[package]]
