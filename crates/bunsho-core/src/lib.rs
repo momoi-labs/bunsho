@@ -3,6 +3,7 @@
 //! This crate knows nothing about HTTP or the UI framework, so the web layer
 //! can be replaced without touching it (ADR-0001).
 
+pub mod diff;
 pub mod entries;
 pub mod export;
 pub mod operator;
