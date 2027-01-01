@@ -68,7 +68,7 @@ to verify, curate, or remove an entry.
 | Profile | Primary job | Context / device | UI rules | Critical journeys |
 | --- | --- | --- | --- | --- |
 | Agent (MCP) | Query prior criteria before deciding; distill threads into entries | Headless via T3 Code Streamable HTTP `/mcp` with Bearer token | No UI; compact ranked results, explicit `rationale` field, immutable revisions | J1, J2 |
-| Operator / Admin | Verify agent writes, search when unsure, fix or delete entries, manage tokens and users | Browser on desktop LAN (`https://bunsho.home.lan`), infrequent visits | Search input first, dense scannable lists, visible revision diff and restore, `/admin` for users, tokens, and password reset | J3, J4, J5 |
+| Operator / Admin | Verify agent writes, search when unsure, fix or delete entries, manage tokens and users | Browser on desktop LAN (`https://bunsho.int.momoi.cloud`), infrequent visits | Search input first, dense scannable lists, visible revision diff and restore, `/admin` for users, tokens, and password reset | J3, J4, J5 |
 | Member (future) | Search, read, and curate shared knowledge taxonomy (for example Deia) | Browser on desktop or mobile LAN | Same search-first reading and editing screens; hide `/admin`, user management, and other operators' API tokens | J3 |
 
 ## Critical journeys

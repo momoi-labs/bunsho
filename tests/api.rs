@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use tower::ServiceExt;
 use zip::ZipArchive;
 
-const HTTPS: &str = "https://bunsho.home.lan";
+const HTTPS: &str = "https://bunsho.int.momoi.cloud";
 const PEER: &str = "8.8.8.8:40000";
 const ENTRIES: &str = "/api/v1/entries";
 const TOPIC: &str = "/api/v1/entries/orbit";

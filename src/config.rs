@@ -48,7 +48,7 @@ impl FromStr for PublicUrl {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let parsed = Url::parse(value).map_err(|err| err.to_string())?;
         if parsed.cannot_be_a_base() || parsed.host().is_none() {
-            return Err("expected a full URL such as https://bunsho.home.lan".to_owned());
+            return Err("expected a full URL such as https://bunsho.int.momoi.cloud".to_owned());
         }
         if parsed.path() != "/"
             || parsed.query().is_some()
@@ -102,11 +102,17 @@ mod tests {
         }
 
         for (raw, expected_origin) in [
-            ("https://Bunsho.home.lan/", "https://bunsho.home.lan"),
-            ("HTTPS://Bunsho.home.lan:443", "https://bunsho.home.lan"),
             (
-                "https://bunsho.home.lan:8443/",
-                "https://bunsho.home.lan:8443",
+                "https://Bunsho.int.momoi.cloud/",
+                "https://bunsho.int.momoi.cloud",
+            ),
+            (
+                "HTTPS://Bunsho.int.momoi.cloud:443",
+                "https://bunsho.int.momoi.cloud",
+            ),
+            (
+                "https://bunsho.int.momoi.cloud:8443/",
+                "https://bunsho.int.momoi.cloud:8443",
             ),
         ] {
             let parsed: PublicUrl = raw.parse().unwrap();
@@ -115,16 +121,16 @@ mod tests {
         }
 
         for rejected in [
-            "http://bunsho.home.lan",
+            "http://bunsho.int.momoi.cloud",
             "http://localhost.evil.test",
-            "https://bunsho.home.lan/path",
-            "https://bunsho.home.lan?query=1",
-            "https://bunsho.home.lan#frag",
-            "https://user@bunsho.home.lan",
-            "https://@bunsho.home.lan",
-            "https://bunsho.home.lan:abc",
-            "https://bunsho.home.lan:99999",
-            "https://bunsho.home.lan:0",
+            "https://bunsho.int.momoi.cloud/path",
+            "https://bunsho.int.momoi.cloud?query=1",
+            "https://bunsho.int.momoi.cloud#frag",
+            "https://user@bunsho.int.momoi.cloud",
+            "https://@bunsho.int.momoi.cloud",
+            "https://bunsho.int.momoi.cloud:abc",
+            "https://bunsho.int.momoi.cloud:99999",
+            "https://bunsho.int.momoi.cloud:0",
             "ftp://localhost",
             "localhost:3000",
         ] {
@@ -148,7 +154,7 @@ mod tests {
             );
         }
 
-        let https: PublicUrl = "https://bunsho.home.lan".parse().unwrap();
+        let https: PublicUrl = "https://bunsho.int.momoi.cloud".parse().unwrap();
         for allowed in [
             "127.0.0.1:3000",
             "[::1]:3000",
