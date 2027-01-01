@@ -4,9 +4,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use axum::extract::State;
-use axum::http::{HeaderValue, Method, StatusCode};
-use axum::routing::get;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::handler::Handler;
+use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::Response;
+use axum::routing::{MethodRouter, any_service, get};
 use makami::axum::{
     CspPolicy, ProtectConfig, ProtectLayer, RouteLimits, RouteRule, TrustedProxies,
 };
@@ -63,9 +67,16 @@ pub fn router(
     .with_csp(CspPolicy::enforced(HeaderValue::from_static(CSP)))
     .with_route_limits(Arc::new(limits));
 
-    let browser = Router::new()
+    let protected = Router::new()
         .fallback_service(TowerService::new(ui::router(auth, pool.clone())))
         .layer(ProtectLayer::new(protect));
+    let browser =
+        Router::new()
+            .fallback_service(protected.clone())
+            .layer(middleware::from_fn_with_state(
+                any_service(protected),
+                password_limit_page,
+            ));
 
     Ok(Router::new()
         .route("/healthz", get(|| async { "ok" }))
@@ -74,6 +85,48 @@ pub fn router(
         .merge(browser)
         .merge(api)
         .merge(mcp))
+}
+
+/// The route limiter answers in JSON before the UI runs; a browser posting the
+/// password form gets the settings page with an inline alert instead.
+async fn password_limit_page(
+    State(browser): State<MethodRouter>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let is_password_post =
+        request.method() == Method::POST && request.uri().path() == "/settings/password";
+    let parts = is_password_post.then(|| (request.headers().clone(), request.extensions().clone()));
+    let limited = next.run(request).await;
+    let Some((headers, extensions)) = parts else {
+        return limited;
+    };
+    if limited.status() != StatusCode::TOO_MANY_REQUESTS
+        || limited
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value.as_bytes().starts_with(b"text/html"))
+    {
+        return limited;
+    }
+    let mut page = Request::get("/settings")
+        .body(Body::empty())
+        .expect("static request");
+    *page.headers_mut() = headers;
+    *page.extensions_mut() = extensions;
+    page.headers_mut().remove(header::CONTENT_LENGTH);
+    page.headers_mut().remove(header::CONTENT_TYPE);
+    page.extensions_mut().insert(ui::PasswordRateLimited);
+    let mut response = browser.call(page, ()).await;
+    if response.status() != StatusCode::TOO_MANY_REQUESTS {
+        return limited;
+    }
+    if let Some(retry) = limited.headers().get(header::RETRY_AFTER) {
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, retry.clone());
+    }
+    response
 }
 
 /// Ready means PostgreSQL answers, and answers soon.

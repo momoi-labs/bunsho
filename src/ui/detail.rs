@@ -253,7 +253,7 @@ async fn history_tab(
         .map_err(missing)?;
     let latest = current.revision_no;
     let to_no = to.unwrap_or(latest);
-    let from_no = from.unwrap_or(to_no - 1);
+    let from_no = from.unwrap_or(to_no.saturating_sub(1));
     let before = revisions.iter().find(|r| r.revision_no == from_no);
     let after = revisions.iter().find(|r| r.revision_no == to_no);
     let diff = before
@@ -336,7 +336,7 @@ async fn revision_row(
             <td class="t-metadata nowrap">(created)</td>
         </tr>
         if !archived && !current {
-            <tr class="revision-restore">
+            <tr class="confirm-row">
                 <td colspan="4">
                     <details class="disclosure restore" data-slot="disclosure">
                         <summary>(restore_label.as_str())</summary>
@@ -467,7 +467,6 @@ pub(super) struct LinkForm {
 }
 
 async fn change_link(cx: &Cx, form: LinkForm, add: bool) -> Result<Option<String>> {
-    let _ = operator(cx).await?;
     let from = slug(cx);
     get_entry(pool(cx), from).await.map_err(missing)?;
     let Some(kind) = parse_link(&form.kind) else {

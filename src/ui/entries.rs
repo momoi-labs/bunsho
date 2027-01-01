@@ -120,7 +120,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
                     .collect(),
                 revision_no: h.revision_no,
                 updated_at: h.updated_at,
-                archived: false,
+                archived: h.archived_at.is_some(),
             })
             .collect()
     };

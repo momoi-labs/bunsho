@@ -9,13 +9,13 @@ use topcoat::Result;
 use topcoat::context::Cx;
 use topcoat::router::content::Form;
 use topcoat::router::error::{SeeOther, see_other};
-use topcoat::router::request::headers;
+use topcoat::router::request::{extensions, headers};
 use topcoat::router::response::response_headers;
 use topcoat::router::{StatusCode, header, href, page, path_param, query_params, route};
 use topcoat::view::{View, component, view};
 
 use super::shell::{Nav, console_shell};
-use super::{alert, auth, client_ip, operator, pool, timestamp};
+use super::{PasswordRateLimited, alert, auth, client_ip, operator, pool, timestamp};
 use crate::auth::PasswordChange;
 
 path_param!(token_id);
@@ -45,13 +45,29 @@ pub(crate) async fn settings(cx: &Cx) -> Result<impl View> {
     let updated = query_params::<SettingsQuery>(cx)
         .ok()
         .is_some_and(|q| q.password.as_deref() == Some("updated"));
-    let password_notice = updated.then(|| Notice {
-        tone: "success",
-        title: "Password updated".to_owned(),
-        detail: Some("Other sessions were signed out.".to_owned()),
-    });
+    let limited = extensions(cx).get::<PasswordRateLimited>().is_some();
+    let (status, password_notice) = if limited {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Some(Notice {
+                tone: "danger",
+                title: "Too many attempts".to_owned(),
+                detail: Some("Wait a few minutes and try again.".to_owned()),
+            }),
+        )
+    } else {
+        (
+            StatusCode::OK,
+            updated.then(|| Notice {
+                tone: "success",
+                title: "Password updated".to_owned(),
+                detail: Some("Other sessions were signed out.".to_owned()),
+            }),
+        )
+    };
     let tokens = list_tokens_for(pool(cx), operator.id).await?;
     Ok(view! {
+        (status)
         console_shell(username: &operator.username, active: Nav::Settings, page_title: "Settings",
             settings_view(tokens: tokens, secret: None, token_notice: None, password_notice: password_notice,
                 draft: TokenDraft { read: true, ..TokenDraft::default() })
@@ -108,7 +124,6 @@ async fn settings_view(
                                             <th scope="col">"Last used"</th>
                                             <th scope="col">"Expires"</th>
                                             <th scope="col">"Status"</th>
-                                            <th scope="col"><span class="sr-only">"Actions"</span></th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -211,6 +226,10 @@ async fn token_row(
     };
     let id = token.id.to_string();
     let label = format!("Revoke {}", token.name);
+    let warning = format!(
+        "Revoking “{}” takes effect immediately and cannot be undone.",
+        token.name
+    );
     Ok(view! {
         <tr>
             <td>(token.name.as_str())</td>
@@ -219,14 +238,22 @@ async fn token_row(
             <td class="t-metadata nowrap">(last_used)</td>
             <td class="t-metadata nowrap">(expires)</td>
             <td><span class=(tone)>(status)</span></td>
-            <td>
-                if !revoked {
-                    <form method="post" action=(href!(revoke_token, token_id: id.as_str()))>
-                        <button type="submit" class="btn btn-danger-ghost btn-xs" aria-label=(label.as_str())>"Revoke"</button>
-                    </form>
-                }
-            </td>
         </tr>
+        if !revoked {
+            <tr class="confirm-row">
+                <td colspan="6">
+                    <details class="disclosure" data-slot="disclosure">
+                        <summary>(label.as_str())</summary>
+                        <div class="disclosure-content stack-sm">
+                            <p>(warning)</p>
+                            <form method="post" action=(href!(revoke_token, token_id: id.as_str()))>
+                                <button type="submit" class="btn btn-danger btn-sm">(label.as_str())</button>
+                            </form>
+                        </div>
+                    </details>
+                </td>
+            </tr>
+        }
     })
 }
 
@@ -286,7 +313,7 @@ pub(super) async fn create_token(cx: &Cx, Form(form): Form<TokenForm>) -> Result
             let detail = match error {
                 TokenError::BlankName => "Give the token a name.",
                 TokenError::InvalidScopes => "Pick at least one scope.",
-                TokenError::InvalidExpiry => "Expiry must be a positive number of days.",
+                TokenError::InvalidExpiry => "Expiry must be between 1 and 3650 days.",
                 TokenError::DuplicateName => {
                     "A token with this name is not revoked yet. Expired tokens keep their name until you revoke them."
                 }

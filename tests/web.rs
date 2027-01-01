@@ -346,14 +346,6 @@ async fn reset_password_reads_one_line_and_revokes_every_session(pool: PgPool) {
     );
 }
 
-fn cookie_of(response: &Response) -> String {
-    set_cookie(response.headers())
-        .split(';')
-        .next()
-        .unwrap()
-        .to_owned()
-}
-
 fn location(response: &Response) -> &str {
     response.headers()[header::LOCATION].to_str().unwrap()
 }
@@ -363,7 +355,7 @@ const XSS: &str = "%3Cscript%3Ealert(1)%3C%2Fscript%3E%3Cimg+src%3Dx+onerror%3Da
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     let app = local_app(&pool).await;
-    let cookie = cookie_of(&sign_in(&app, PASSWORD).await);
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
 
     let home = get(&app, "/", &cookie).await;
     assert_eq!(
@@ -452,27 +444,51 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     let unarchived = submit(&app, "/entries/first/unarchive", &cookie, String::new()).await;
     assert_eq!(unarchived.status(), StatusCode::SEE_OTHER);
 
+    let token = bunsho_core::tokens::create_token_for(
+        &pool,
+        operator_id(&pool).await,
+        "csrf",
+        &[bunsho_core::tokens::Scope::Read],
+        None,
+    )
+    .await
+    .unwrap();
     for path in [
-        "/entries/new",
-        "/entries/first/edit",
-        "/entries/first/archive",
-        "/entries/first/links",
-        "/settings/tokens",
-        "/settings/password",
+        "/entries/new".to_owned(),
+        "/entries/first/edit".to_owned(),
+        "/entries/first/archive".to_owned(),
+        "/entries/first/unarchive".to_owned(),
+        "/entries/first/links".to_owned(),
+        "/entries/first/links/remove".to_owned(),
+        "/entries/first/revisions/1/restore".to_owned(),
+        "/settings/tokens".to_owned(),
+        format!("/settings/tokens/{}/revoke", token.info.id),
+        "/settings/password".to_owned(),
     ] {
-        let cross_site = Request::post(path)
+        let cross_site = Request::post(&path)
             .header("sec-fetch-site", "cross-site")
             .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
             .header(header::COOKIE, &cookie);
         let response = send(&app, cross_site, String::new()).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+        let foreign = Request::post(&path)
+            .header(header::ORIGIN, "https://evil.example")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, &cookie);
+        let response = send(&app, foreign, String::new()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
+    assert!(
+        bunsho_core::tokens::list_tokens(&pool).await.unwrap()[0]
+            .revoked_at
+            .is_none()
+    );
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn settings_show_a_token_once_and_revoke_it(pool: PgPool) {
     let app = local_app(&pool).await;
-    let cookie = cookie_of(&sign_in(&app, PASSWORD).await);
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
 
     for path in ["/settings/tokens", "/settings/password"] {
         let fallback = get(&app, path, &cookie).await;
@@ -542,7 +558,7 @@ async fn settings_show_a_token_once_and_revoke_it(pool: PgPool) {
     .await;
     assert_eq!(recreated.status(), StatusCode::OK);
 
-    let other = cookie_of(&sign_in(&app, PASSWORD).await);
+    let other = cookie_pair(sign_in(&app, PASSWORD).await.headers());
     let mismatch = "current_password=x&new_password=abc&confirm_password=abd".to_owned();
     let refused = submit(&app, "/settings/password", &cookie, mismatch).await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
@@ -566,4 +582,290 @@ async fn settings_show_a_token_once_and_revoke_it(pool: PgPool) {
     let wrong = "current_password=nope&new_password=another+long+password&confirm_password=another+long+password".to_owned();
     let refused = submit(&app, "/settings/password", &cookie, wrong).await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+async fn operator_id(pool: &PgPool) -> Uuid {
+    sqlx::query_scalar("SELECT id FROM admin_users WHERE username = 'seba'")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+async fn seed(pool: &PgPool, slug: &str, fields: bunsho_core::entries::Fields) {
+    bunsho_core::entries::upsert_entry(
+        pool,
+        slug,
+        bunsho_core::entries::EntryType::Topic,
+        &fields,
+        bunsho_core::entries::Actor::Token("api"),
+        "",
+    )
+    .await
+    .unwrap();
+}
+
+fn topic(title: &str) -> bunsho_core::entries::Fields {
+    bunsho_core::entries::Fields {
+        title: title.to_owned(),
+        summary: String::new(),
+        content: String::new(),
+        rationale: String::new(),
+        status: bunsho_core::entries::Status::Active,
+        tags: vec![],
+        source_thread: None,
+        skill_ref: None,
+    }
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn creating_a_taken_slug_is_refused_inline(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    seed(&pool, "taken", topic("Original")).await;
+    let form = "slug=taken&entry_type=decision&title=Impostor&status=spark".to_owned();
+    let refused = submit(&app, "/entries/new", &cookie, form).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = text(refused).await;
+    assert!(
+        html.contains("An entry with this slug already exists."),
+        "{html}"
+    );
+    assert!(html.contains("value=\"Impostor\""));
+    let entry = bunsho_core::entries::get_entry(&pool, "taken")
+        .await
+        .unwrap();
+    assert_eq!(entry.fields.title, "Original");
+    assert_eq!(entry.revision_no, 1);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn huge_token_expiry_is_refused_and_settings_keep_working(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    for days in ["100000000", "3651", "0", "-1", "soon"] {
+        let form = format!("name=far&read=on&expires_days={days}");
+        let refused = submit(&app, "/settings/tokens", &cookie, form).await;
+        assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{days}");
+        assert!(text(refused).await.contains("between 1 and 3650 days"));
+    }
+    let decade = "name=far&read=on&expires_days=3650".to_owned();
+    assert_eq!(
+        submit(&app, "/settings/tokens", &cookie, decade)
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let settings = get(&app, "/settings", &cookie).await;
+    assert_eq!(settings.status(), StatusCode::OK);
+    let html = text(settings).await;
+    assert!(html.contains("Revoking “far” takes effect immediately and cannot be undone."));
+    assert!(html.contains("<details"));
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn search_can_include_archived_entries(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    seed(&pool, "lamp", topic("Lantern live")).await;
+    seed(&pool, "old-lamp", topic("Lantern retired")).await;
+    bunsho_core::entries::archive_entry(&pool, "old-lamp")
+        .await
+        .unwrap();
+    let live = text(get(&app, "/?q=lantern", &cookie).await).await;
+    assert!(live.contains("/entries/lamp"));
+    assert!(!live.contains("/entries/old-lamp"));
+    let all = text(get(&app, "/?q=lantern&include_archived=on", &cookie).await).await;
+    assert!(all.contains("/entries/old-lamp"), "{all}");
+    assert!(all.contains(">Archived<"), "{all}");
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn unchanged_tags_with_commas_survive_an_edit(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    let mut fields = topic("Tags");
+    fields.tags = vec!["a,b".to_owned(), "c".to_owned()];
+    seed(&pool, "tagged", fields).await;
+    let edit = text(get(&app, "/entries/tagged/edit", &cookie).await).await;
+    assert!(edit.contains("value=\"a,b, c\""), "{edit}");
+    let form = "title=Tags+renamed&status=active&tags=a%2Cb%2C+c".to_owned();
+    let saved = submit(&app, "/entries/tagged/edit", &cookie, form).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let entry = bunsho_core::entries::get_entry(&pool, "tagged")
+        .await
+        .unwrap();
+    assert_eq!(entry.fields.title, "Tags renamed");
+    assert_eq!(entry.fields.tags, ["a,b", "c"]);
+    let form = "title=Tags+renamed&status=active&tags=a%2C+b".to_owned();
+    submit(&app, "/entries/tagged/edit", &cookie, form).await;
+    let entry = bunsho_core::entries::get_entry(&pool, "tagged")
+        .await
+        .unwrap();
+    assert_eq!(entry.fields.tags, ["a", "b"]);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn history_diff_search_and_references_stay_inert(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    let mut fields = topic("Beacon <script>alert(1)</script>");
+    fields.content = "beacon <img src=x onerror=alert(1)>".to_owned();
+    fields.source_thread = Some("https://example.com/thread".to_owned());
+    fields.skill_ref = Some("javascript:alert(1)".to_owned());
+    seed(&pool, "beacon", fields.clone()).await;
+    fields.content = "beacon <script>alert(2)</script>".to_owned();
+    fields.skill_ref = Some("http://example.com/skill".to_owned());
+    seed(&pool, "beacon", fields).await;
+
+    let detail = text(get(&app, "/entries/beacon", &cookie).await).await;
+    assert!(
+        detail.contains("<a href=\"https://example.com/thread\""),
+        "{detail}"
+    );
+    assert!(!detail.contains("href=\"http://example.com/skill\""));
+    assert!(detail.contains("http://example.com/skill"));
+    let first = text(get(&app, "/entries/beacon?tab=history&from=2&to=1", &cookie).await).await;
+    assert!(!first.contains("href=\"javascript:"));
+    assert!(first.contains("javascript:alert(1)"));
+
+    for page in [
+        text(get(&app, "/entries/beacon?tab=history", &cookie).await).await,
+        text(get(&app, "/?q=beacon", &cookie).await).await,
+    ] {
+        assert!(!page.contains("<script"), "{page}");
+        assert!(!page.contains("<img"), "{page}");
+        assert!(page.contains("&lt;script&gt;alert("), "{page}");
+    }
+    let search = text(get(&app, "/?q=beacon", &cookie).await).await;
+    assert!(search.contains("<mark>"), "{search}");
+    let history = text(get(&app, "/entries/beacon?tab=history", &cookie).await).await;
+    assert!(
+        history.contains("&lt;img src=x onerror=alert(1)&gt;"),
+        "{history}"
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn links_noop_edits_pagination_and_archived_restore(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    for i in 0..30 {
+        seed(
+            &pool,
+            &format!("note-{i:02}"),
+            topic(&format!("Note {i:02}")),
+        )
+        .await;
+    }
+
+    let link = "to=note-01&kind=relates_to".to_owned();
+    let added = submit(&app, "/entries/note-00/links", &cookie, link.clone()).await;
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&added), "/entries/note-00");
+    let detail = text(get(&app, "/entries/note-00", &cookie).await).await;
+    assert!(detail.contains("href=\"/entries/note-01\""), "{detail}");
+    let removed = submit(&app, "/entries/note-00/links/remove", &cookie, link).await;
+    assert_eq!(removed.status(), StatusCode::SEE_OTHER);
+    let detail = text(get(&app, "/entries/note-00", &cookie).await).await;
+    assert!(!detail.contains("href=\"/entries/note-01\""));
+
+    let same = "title=Note+00&status=active&change_note=nothing".to_owned();
+    let saved = submit(&app, "/entries/note-00/edit", &cookie, same).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    let entry = bunsho_core::entries::get_entry(&pool, "note-00")
+        .await
+        .unwrap();
+    assert_eq!(entry.revision_no, 1);
+
+    let first = text(get(&app, "/", &cookie).await).await;
+    assert!(first.contains("href=\"/?offset=25\""), "{first}");
+    assert!(!first.contains(">Previous<"));
+    let second = text(get(&app, "/?offset=25", &cookie).await).await;
+    assert!(second.contains(">Previous<"), "{second}");
+    assert!(!second.contains(">Next<"));
+    assert_eq!(second.matches("href=\"/entries/note-").count(), 5);
+
+    seed(&pool, "note-00", topic("Note zero")).await;
+    bunsho_core::entries::archive_entry(&pool, "note-00")
+        .await
+        .unwrap();
+    let refused = submit(
+        &app,
+        "/entries/note-00/revisions/1/restore",
+        &cookie,
+        String::new(),
+    )
+    .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        text(refused)
+            .await
+            .contains("Unarchive it before restoring.")
+    );
+    let revisions = bunsho_core::entries::list_revisions(&pool, "note-00")
+        .await
+        .unwrap();
+    assert_eq!(revisions.len(), 2);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn settings_route_limits_cap_bursts_per_client_ip(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
+    let ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 5));
+    let mismatch = "current_password=x&new_password=abc&confirm_password=abd".to_owned();
+    for attempt in 1..=20 {
+        let resp = submit_from(&app, ip, "/settings/password", &cookie, mismatch.clone()).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "attempt {attempt}"
+        );
+    }
+    let capped = submit_from(&app, ip, "/settings/password", &cookie, mismatch.clone()).await;
+    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(capped.headers().contains_key(header::RETRY_AFTER));
+    assert!(
+        capped
+            .headers()
+            .contains_key(header::CONTENT_SECURITY_POLICY)
+    );
+    assert!(
+        capped.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let html = text(capped).await;
+    assert!(html.contains("alert-danger"), "{html}");
+    assert!(html.contains("Too many attempts"), "{html}");
+    assert!(!html.contains("abd"));
+
+    for attempt in 1..=30 {
+        let resp = submit_from(&app, ip, "/settings/tokens", &cookie, "name=+".to_owned()).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "attempt {attempt}"
+        );
+    }
+    let capped = submit_from(
+        &app,
+        ip,
+        "/settings/tokens",
+        &cookie,
+        "name=x&read=on".to_owned(),
+    )
+    .await;
+    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    assert!(capped.headers().contains_key(header::RETRY_AFTER));
+    assert!(
+        bunsho_core::tokens::list_tokens(&pool)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let other = submit(&app, "/settings/password", &cookie, mismatch).await;
+    assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }

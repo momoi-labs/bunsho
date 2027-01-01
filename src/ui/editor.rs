@@ -1,5 +1,6 @@
 use bunsho_core::entries::{
-    Actor, Entry, EntryError, EntryType, Fields, Status, get_entry, upsert_entry,
+    Actor, Entry, EntryError, EntryType, Fields, Status, create_entry as store_new_entry,
+    get_entry, upsert_entry,
 };
 use serde::Deserialize;
 use topcoat::Result;
@@ -71,6 +72,14 @@ impl EntryForm {
         }
     }
 
+    fn fields_keeping(&self, current: &Entry) -> Option<Fields> {
+        let mut fields = self.fields()?;
+        if self.tags == current.fields.tags.join(", ") {
+            fields.tags.clone_from(&current.fields.tags);
+        }
+        Some(fields)
+    }
+
     fn fields(&self) -> Option<Fields> {
         let optional = |value: &str| {
             let value = value.trim();
@@ -115,22 +124,16 @@ pub(super) async fn create_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result
     let operator = operator(cx).await?;
     let slug_value = form.slug().to_owned();
     let result = match (parse_type(&form.entry_type), form.fields()) {
-        (Some(entry_type), Some(fields)) => {
-            if get_entry(pool(cx), &slug_value).await.is_ok() {
-                Err("An entry with this slug already exists.".to_owned())
-            } else {
-                upsert_entry(
-                    pool(cx),
-                    &slug_value,
-                    entry_type,
-                    &fields,
-                    Actor::Operator(&operator.username),
-                    &form.change_note,
-                )
-                .await
-                .map_err(rejected)
-            }
-        }
+        (Some(entry_type), Some(fields)) => store_new_entry(
+            pool(cx),
+            &slug_value,
+            entry_type,
+            &fields,
+            Actor::Operator(&operator.username),
+            &form.change_note,
+        )
+        .await
+        .map_err(rejected),
         _ => Err("Pick a valid type and status.".to_owned()),
     };
     match result {
@@ -174,7 +177,7 @@ pub(super) async fn update_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result
     let form = form.pinned_to(&current);
     let result = if current.archived_at.is_some() {
         Err("This entry is archived. Unarchive it before editing.".to_owned())
-    } else if let Some(fields) = form.fields() {
+    } else if let Some(fields) = form.fields_keeping(&current) {
         upsert_entry(
             pool(cx),
             &current.slug,

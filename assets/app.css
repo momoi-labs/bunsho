@@ -252,15 +252,15 @@ mark {
   font-weight: var(--type-weight-medium);
 }
 
-.table tbody tr:has(+ .revision-restore) > td {
+.table tbody tr:has(+ .confirm-row) > td {
   border-bottom: 0;
 }
 
-.revision-restore > td {
+.confirm-row > td {
   padding-block-start: 0;
 }
 
-.revision-restore .disclosure {
+.confirm-row .disclosure {
   position: sticky;
   inset-inline-start: 0;
   max-inline-size: min(480px, calc(100vw - 7rem));
