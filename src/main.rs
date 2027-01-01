@@ -1,6 +1,7 @@
 use std::net::SocketAddr;
 
 use anyhow::{Context, bail};
+use bunsho::auth::Auth;
 use bunsho::config::PublicUrl;
 use bunsho::server;
 use bunsho_core::tokens::{self, Scope};
@@ -56,6 +57,22 @@ enum OperatorCommand {
         #[command(flatten)]
         database: Database,
     },
+    #[command(about = "Reset the operator password and revoke all browser sessions")]
+    ResetPassword {
+        username: String,
+        #[arg(long, help = "Read one line from stdin instead of prompting twice")]
+        password_stdin: bool,
+        #[command(flatten)]
+        database: Database,
+    },
+}
+
+fn prompt_password() -> anyhow::Result<String> {
+    let password = rpassword::prompt_password("Password (12 characters or more): ")?;
+    if password != rpassword::prompt_password("Repeat the password: ")? {
+        bail!("the passwords do not match");
+    }
+    Ok(password)
 }
 
 #[derive(Subcommand)]
@@ -176,12 +193,26 @@ async fn main() -> anyhow::Result<()> {
         Command::Operator(OperatorCommand::Init { username, database }) => {
             let pool = database.connect().await?;
             operator::check_can_init(&pool, &username).await?;
-            let password = rpassword::prompt_password("Password (12 characters or more): ")?;
-            if password != rpassword::prompt_password("Repeat the password: ")? {
-                bail!("the passwords do not match");
-            }
+            let password = prompt_password()?;
             let username = operator::init(&pool, &username, &password).await?;
             println!("Operator `{username}` created.");
+        }
+        Command::Operator(OperatorCommand::ResetPassword {
+            username,
+            password_stdin,
+            database,
+        }) => {
+            let pool = database.connect().await?;
+            let password = if password_stdin {
+                std::io::stdin()
+                    .lines()
+                    .next()
+                    .context("expected a password on stdin")??
+            } else {
+                prompt_password()?
+            };
+            Auth::reset_password(&pool, &username, password).await?;
+            println!("Password reset. All browser sessions revoked.");
         }
         Command::Token(command) => command.run().await?,
         Command::Serve(serve) => {

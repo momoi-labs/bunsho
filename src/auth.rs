@@ -6,9 +6,12 @@ use std::time::Duration;
 
 use axum::http::HeaderMap;
 use makami::cookie::{CookieError, SessionCookie};
-use makami::password::{PasswordError, PasswordLimiter, PasswordPool, normalize_username};
-use makami::postgres::{AdminLoginOutcome, AdminStore, AdminUser, StoreError};
-use sqlx::PgPool;
+use makami::password::{
+    PasswordError, PasswordLimiter, PasswordPolicy, PasswordPool, normalize_username,
+};
+use makami::postgres::{AdminLoginOutcome, AdminStore, AdminUser, SessionRetention, StoreError};
+use makami::token::hash_token;
+use sqlx::{PgPool, types::Uuid};
 
 const SESSION_TTL: Duration = Duration::from_hours(7 * 24);
 // Argon2id checks that may run at once (~19 MiB each).
@@ -18,6 +21,12 @@ pub enum Login {
     Accepted(HeaderMap),
     Refused,
     TryLater { seconds: u64 },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum PasswordChange {
+    Changed,
+    Refused,
 }
 
 pub struct Auth {
@@ -81,6 +90,89 @@ impl Auth {
             }),
             Err(err) => Err(err).inspect_err(log),
         }
+    }
+
+    pub async fn change_password(
+        &self,
+        operator_id: Uuid,
+        current_password: String,
+        new_password: String,
+        headers: &HeaderMap,
+        client_ip: Option<IpAddr>,
+    ) -> Result<PasswordChange, StoreError> {
+        let Some(cookie) = self.cookie.extract(headers) else {
+            return Ok(PasswordChange::Refused);
+        };
+        let current_hash = hash_token(&cookie.token);
+        let credentials: Option<(String, String)> = sqlx::query_as(
+            "SELECT u.username, u.password_hash FROM admin_users u
+             JOIN admin_sessions s ON s.admin_user_id = u.id
+             WHERE u.id = $1 AND u.disabled_at IS NULL
+               AND s.token_hash = $2 AND s.expires_at > now()",
+        )
+        .bind(operator_id)
+        .bind(current_hash.as_slice())
+        .fetch_optional(self.store.pool())
+        .await?;
+        let Some((username, hash)) = credentials else {
+            return Ok(PasswordChange::Refused);
+        };
+        let valid = self
+            .passwords
+            .verify_limited(
+                Arc::clone(&self.limiter),
+                username,
+                client_ip,
+                current_password,
+                Some(hash),
+            )
+            .await
+            .map_err(|error| match error {
+                PasswordError::RateLimited(limit) => StoreError::RateLimited(limit),
+                other => StoreError::Password(other),
+            })?;
+        if !valid
+            || self
+                .operator(headers)
+                .await?
+                .is_none_or(|user| user.id != operator_id)
+        {
+            return Ok(PasswordChange::Refused);
+        }
+        self.store
+            .set_password(
+                &self.passwords,
+                operator_id,
+                new_password,
+                PasswordPolicy::default(),
+                SessionRetention::KeepOnly(current_hash),
+            )
+            .await?;
+        Ok(PasswordChange::Changed)
+    }
+
+    pub async fn reset_password(
+        pool: &PgPool,
+        username: &str,
+        new_password: String,
+    ) -> Result<(), StoreError> {
+        let username = normalize_username(username).map_err(|_| StoreError::InvalidUsername)?;
+        let id = sqlx::query_scalar(
+            "SELECT id FROM admin_users WHERE username = $1 AND disabled_at IS NULL",
+        )
+        .bind(username)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(StoreError::NotFound)?;
+        AdminStore::new(pool.clone())
+            .set_password(
+                &PasswordPool::new(1),
+                id,
+                new_password,
+                PasswordPolicy::default(),
+                SessionRetention::RevokeAll,
+            )
+            .await
     }
 
     pub async fn logout(&self, headers: &HeaderMap) -> Result<HeaderMap, StoreError> {
