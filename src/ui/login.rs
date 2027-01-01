@@ -70,7 +70,7 @@ async fn login_help(cx: &Cx) -> Result<impl View> {
             </li>
             <li>
                 <strong>"Forgot your password? "</strong>
-                "Password recovery is not available yet."
+                "Run " <code>"bunsho operator reset-password <username>"</code> " on the server."
             </li>
             <li>
                 <strong>"Locked out? "</strong>

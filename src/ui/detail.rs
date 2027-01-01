@@ -91,15 +91,15 @@ async fn entry_view(
     let updated = timestamp(&current.updated_at);
     let tags = current.fields.tags.join(", ");
     Ok(view! {
-        <div class="page-header" data-slot="page-header">
-            <div class="page-header-row" data-slot="page-header-row">
+        <div class="between" data-slot="page-header-row">
+            <div class="page-header" data-slot="page-header">
                 <h1 class="t-h1" data-slot="page-header-title">(current.fields.title.as_str())</h1>
-                if !archived {
-                    <div class="page-header-actions" data-slot="page-header-actions">
-                        <a href=(href!(edit_entry, slug: slug_value.as_str())) class="btn btn-primary">"Edit"</a>
-                    </div>
-                }
             </div>
+            if !archived {
+                <div class="row-wrap" data-slot="page-header-actions">
+                    <a href=(href!(edit_entry, slug: slug_value.as_str())) class="btn btn-primary">"Edit"</a>
+                </div>
+            }
         </div>
         <dl class="entry-meta">
             <div><dt>"Type"</dt><dd>type_badge(entry_type: current.entry_type)</dd></div>
@@ -120,18 +120,20 @@ async fn entry_view(
             }
         </dl>
         <div class="card detail-tabs" data-slot="card">
-            <div class="tabs" role="tablist" data-slot="tabs-list">
-                <a href=(content_href) role="tab" aria-selected=(if history { "false" } else { "true" })
-                    if !history { aria-current="page" }>"Content"</a>
-                <a href=(history_href) role="tab" aria-selected=(if history { "true" } else { "false" })
-                    if history { aria-current="page" }>"History"</a>
-            </div>
-            <div role="tabpanel" class="card-body">
-                if history {
-                    history_tab(current: &current, from: from, to: to)
-                } else {
-                    content_tab(current: &current, link_error: link_error)
-                }
+            <div data-slot="tabs">
+                <div class="tabs" role="tablist" data-slot="tabs-list" aria-label="Entry sections">
+                    <a href=(content_href) role="tab" aria-selected=(if history { "false" } else { "true" })
+                        if !history { aria-current="page" }>"Content"</a>
+                    <a href=(history_href) role="tab" aria-selected=(if history { "true" } else { "false" })
+                        if history { aria-current="page" }>"History"</a>
+                </div>
+                <div role="tabpanel" class="card-body">
+                    if history {
+                        history_tab(current: &current, from: from, to: to)
+                    } else {
+                        content_tab(current: &current, link_error: link_error)
+                    }
+                </div>
             </div>
         </div>
     })
@@ -271,7 +273,6 @@ async fn history_tab(
                                 <th scope="col">"Actor"</th>
                                 <th scope="col">"Change note"</th>
                                 <th scope="col">"Created"</th>
-                                if !archived { <th scope="col"><span class="sr-only">"Restore"</span></th> }
                             </tr>
                         </thead>
                         <tbody>
@@ -333,26 +334,26 @@ async fn revision_row(
             <td class="t-mono t-metadata">(revision.actor_label.as_str())</td>
             <td>(revision.change_note.as_str())</td>
             <td class="t-metadata nowrap">(created)</td>
-            if !archived {
-                <td>
-                    if !current {
-                        <details class="disclosure restore" data-slot="disclosure">
-                            <summary>(restore_label.as_str())</summary>
-                            <div class="disclosure-content stack-sm">
-                                <p>"Restoring copies this revision into a new revision. History stays intact; links and archive state do not change."</p>
-                                <form class="stack-sm" method="post" action=(href!(restore, slug: slug_value, rev: revision.revision_no))>
-                                    <div class="field">
-                                        <label for=(restore_id.as_str())>"Change note"</label>
-                                        <input id=(restore_id.as_str()) name="change_note" class="input">
-                                    </div>
-                                    <button type="submit" class="btn btn-primary btn-sm">(restore_label.as_str())</button>
-                                </form>
-                            </div>
-                        </details>
-                    }
-                </td>
-            }
         </tr>
+        if !archived && !current {
+            <tr class="revision-restore">
+                <td colspan="4">
+                    <details class="disclosure restore" data-slot="disclosure">
+                        <summary>(restore_label.as_str())</summary>
+                        <div class="disclosure-content stack-sm">
+                            <p>"Restoring copies this revision into a new revision. History stays intact; links and archive state do not change."</p>
+                            <form class="stack-sm" method="post" action=(href!(restore, slug: slug_value, rev: revision.revision_no))>
+                                <div class="field">
+                                    <label for=(restore_id.as_str())>"Change note"</label>
+                                    <input id=(restore_id.as_str()) name="change_note" class="input">
+                                </div>
+                                <button type="submit" class="btn btn-primary btn-sm">(restore_label.as_str())</button>
+                            </form>
+                        </div>
+                    </details>
+                </td>
+            </tr>
+        }
     })
 }
 
