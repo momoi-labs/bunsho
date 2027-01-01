@@ -124,7 +124,7 @@ async fn signs_in_and_out_over_plain_http_on_localhost(pool: PgPool) {
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn https_hardens_the_session_cookie(pool: PgPool) {
     operator::init(&pool, "seba", PASSWORD).await.unwrap();
-    let accepted = sign_in(&app(&pool, "https://bunsho.home.lan"), PASSWORD).await;
+    let accepted = sign_in(&app(&pool, "https://bunsho.int.momoi.cloud"), PASSWORD).await;
     let issued = set_cookie(accepted.headers());
     assert!(issued.starts_with("__Host-bunsho_session="), "{issued}");
     assert!(issued.ends_with("; Secure"), "{issued}");

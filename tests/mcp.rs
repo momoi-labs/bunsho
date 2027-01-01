@@ -17,7 +17,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 
 const LOCAL: &str = "http://localhost:3000";
-const SECURE: &str = "https://bunsho.home.lan";
+const SECURE: &str = "https://bunsho.int.momoi.cloud";
 const ACCEPT: &str = "application/json, text/event-stream";
 const PASSWORD: &str = "correct horse battery";
 
@@ -380,11 +380,15 @@ async fn secure_authorities_and_origins_match_the_public_url(pool: PgPool) {
     let (_, token) = setup(&pool).await;
     let list = rpc("tools/list", json!({}));
     for (origin, host, wrong) in [
-        (SECURE, "bunsho.home.lan", "bunsho.home.lan:8443"),
         (
-            "https://bunsho.home.lan:8443",
-            "bunsho.home.lan:8443",
-            "bunsho.home.lan",
+            SECURE,
+            "bunsho.int.momoi.cloud",
+            "bunsho.int.momoi.cloud:8443",
+        ),
+        (
+            "https://bunsho.int.momoi.cloud:8443",
+            "bunsho.int.momoi.cloud:8443",
+            "bunsho.int.momoi.cloud",
         ),
     ] {
         let app = Server::start(&pool, origin, "").await;
@@ -396,7 +400,8 @@ async fn secure_authorities_and_origins_match_the_public_url(pool: PgPool) {
             .await;
         if origin == SECURE {
             app.send(
-                post("BUNSHO.HOME.LAN:443").header(header::ORIGIN, "https://bunsho.home.lan:443"),
+                post("BUNSHO.INT.MOMOI.CLOUD:443")
+                    .header(header::ORIGIN, "https://bunsho.int.momoi.cloud:443"),
                 200,
             )
             .await;
@@ -408,8 +413,8 @@ async fn secure_authorities_and_origins_match_the_public_url(pool: PgPool) {
         for denied in [
             "null",
             "https://foreign.test",
-            "http://bunsho.home.lan",
-            "https://bunsho.home.lan:9999",
+            "http://bunsho.int.momoi.cloud",
+            "https://bunsho.int.momoi.cloud:9999",
         ] {
             app.send(post(host).header(header::ORIGIN, denied), 403)
                 .await;

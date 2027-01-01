@@ -41,7 +41,7 @@ you revoke them.
 
 Set the client's transport to Streamable HTTP and its URL to
 `http://localhost:3000/mcp` for local development or
-`https://bunsho.home.lan/mcp` for an HTTPS deployment at that origin.
+`https://bunsho.int.momoi.cloud/mcp` for an HTTPS deployment at that origin.
 Send the API token as a Bearer credential on every request. Browser cookies
 do not authenticate MCP calls. The endpoint is stateless and accepts only
 `POST` with a JSON body up to 1 MiB.
