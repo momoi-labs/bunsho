@@ -1,16 +1,21 @@
-use crate::entries::{EntryType, Filters, Status};
+use crate::entries::{
+    EntryError, EntryType, Filters, Status, serialize_id, serialize_time, validate_text,
+};
+use serde::Serialize;
 use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgPool};
 
-#[derive(Debug, FromRow)]
+#[derive(Debug, FromRow, Serialize)]
 pub struct Hit {
+    #[serde(serialize_with = "serialize_id")]
     pub id: Uuid,
     pub slug: String,
     pub entry_type: EntryType,
     pub title: String,
     pub status: Status,
     pub tags: Vec<String>,
+    #[serde(serialize_with = "serialize_time")]
     pub updated_at: DateTime<Utc>,
     pub rank: f32,
     pub snippet: String,
@@ -20,12 +25,14 @@ pub async fn search(
     pool: &PgPool,
     query: &str,
     filters: &Filters<'_>,
-) -> Result<Vec<Hit>, sqlx::Error> {
+) -> Result<Vec<Hit>, EntryError> {
+    validate_text(query)?;
+    validate_text(filters.tag.unwrap_or_default())?;
     let query = query.trim();
     if !query.chars().any(char::is_alphanumeric) {
         return Ok(Vec::new());
     }
-    sqlx::query_as(
+    Ok(sqlx::query_as(
         "WITH ranked AS MATERIALIZED (
              SELECT id, updated_at, q,
                     ts_rank(search_doc, q)
@@ -50,7 +57,7 @@ pub async fn search(
     .bind(filters.entry_type)
     .bind(filters.status)
     .bind(filters.tag)
-    .bind(i64::from(filters.limit.unwrap_or(50)))
+    .bind(filters.row_limit())
     .fetch_all(pool)
-    .await
+    .await?)
 }

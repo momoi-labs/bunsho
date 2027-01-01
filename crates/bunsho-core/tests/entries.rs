@@ -176,3 +176,52 @@ async fn links_are_directed_and_typed(pool: PgPool) {
     remove_link(&pool, "a", "b", kind).await.unwrap();
     assert!(list_links(&pool, "a").await.unwrap().is_empty());
 }
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn nul_bytes_never_reach_entry_or_revision_bindings(pool: PgPool) {
+    let original = fields("Original");
+    let entry = topic(&pool, "orbit", &original).await;
+    let actor = Actor::Token("writer");
+    for bad in [
+        fields("a\0b"),
+        Fields {
+            content: "\0".into(),
+            ..original.clone()
+        },
+        Fields {
+            summary: "\0".into(),
+            ..original.clone()
+        },
+        Fields {
+            rationale: "\0".into(),
+            ..original.clone()
+        },
+        Fields {
+            tags: vec!["tag".into(), "\0".into()],
+            ..original.clone()
+        },
+        Fields {
+            source_thread: Some("\0".into()),
+            ..original.clone()
+        },
+        Fields {
+            skill_ref: Some("\0".into()),
+            ..original.clone()
+        },
+    ] {
+        let result = upsert_entry(&pool, "orbit", EntryType::Topic, &bad, actor, "").await;
+        assert!(matches!(result, Err(EntryError::InvalidText)));
+    }
+    for (actor, note) in [
+        (actor, "a\0b"),
+        (Actor::Operator("a\0b"), ""),
+        (Actor::Token("a\0b"), ""),
+    ] {
+        let result = upsert_entry(&pool, "new", EntryType::Topic, &original, actor, note).await;
+        assert!(matches!(result, Err(EntryError::InvalidText)));
+        let result = restore_revision(&pool, "orbit", 1, actor, note).await;
+        assert!(matches!(result, Err(EntryError::InvalidText)));
+    }
+    assert_eq!(get_entry(&pool, "orbit").await.unwrap(), entry);
+    assert_eq!(list_revisions(&pool, "orbit").await.unwrap().len(), 1);
+}
