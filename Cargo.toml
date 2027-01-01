@@ -35,18 +35,21 @@ axum = "0.8"
 bunsho-core = { path = "crates/bunsho-core" }
 clap = { version = "4", features = ["derive", "env"] }
 makami = { workspace = true, features = ["axum", "postgres"] }
+rmcp = { version = "3.17.1", features = ["server", "macros", "transport-streamable-http-server"] }
 rpassword = "8"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 sqlx.workspace = true
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
 topcoat = { version = "0.12", default-features = false, features = ["router", "tower", "view"] }
-tracing = "0.1"
+tracing = { version = "0.1", features = ["max_level_debug"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 
 [dev-dependencies]
 http-body-util = "0.1"
-serde_json = "1"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+rmcp = { version = "3.17.1", features = ["client", "transport-streamable-http-client-reqwest"] }
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "9", default-features = false }
 

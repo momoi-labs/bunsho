@@ -3,5 +3,7 @@
 mod api;
 pub mod auth;
 pub mod config;
+mod http;
+mod mcp;
 pub mod server;
 mod ui;
