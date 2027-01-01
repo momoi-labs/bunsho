@@ -412,6 +412,8 @@ async fn filters_archive_recent_and_zip_agree_on_active_entries(pool: PgPool) {
         assert_eq!(hits.as_array().unwrap().len(), 1);
         assert_eq!(hits[0]["slug"], "lander");
         assert!(hits[0]["snippet"].as_str().unwrap().contains("moon"));
+        assert!(hits[0].get("snippet_segments").is_none());
+        assert!(hits[0].get("revision_no").is_none());
     }
     call(&app, &raw, Request::delete(TOPIC), Value::Null, 204).await;
     assert_eq!(get(&app, &raw, ENTRIES).await, json!([latest]));

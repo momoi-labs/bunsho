@@ -47,7 +47,13 @@ async fn weighted_text_fuzzy_title_and_exact_tag(pool: PgPool) {
     assert!(hits[0].rank > hits[1].rank);
     assert_eq!(hits[1].rank, hits[2].rank);
     assert!(hits[2].rank > hits[3].rank);
-    assert!(hits[3].snippet.contains("<b>telescope</b>"));
+    assert!(hits[3].snippet.contains("telescope"));
+    assert!(
+        hits[3]
+            .snippet_segments
+            .iter()
+            .any(|s| s.highlighted && s.text == "telescope")
+    );
     let fuzzy = search(&pool, "teleskope", &filters).await.unwrap();
     assert_eq!(fuzzy.len(), 1);
     assert_eq!(fuzzy[0].slug, "title");
@@ -173,4 +179,48 @@ async fn query_and_filter_text_reject_nul_bytes(pool: PgPool) {
         search(&pool, "a\0b", &Filters::default()).await,
         Err(EntryError::InvalidText)
     ));
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn snippets_are_plain_text_with_only_real_matches_highlighted(pool: PgPool) {
+    topic(&pool, "unsafe", &fields("Original")).await;
+    let input = Fields {
+        content: format!(
+            "Café <script>alert(1)</script> <b>fake</b> <img src=x onerror=alert(1)> \
+             \u{e000}forged\u{e001} \u{0007}東京\n{}\tCafé fim",
+            "distant ".repeat(100)
+        ),
+        ..fields("Example")
+    };
+    topic(&pool, "unsafe", &input).await;
+    let hits = search(&pool, "café", &Filters::default()).await.unwrap();
+    let hit = &hits[0];
+    assert_eq!(hit.revision_no, 2);
+    assert!(hit.snippet.contains("forged"));
+    assert!(hit.snippet.contains("東京"));
+    assert!(hit.snippet.contains(" ... "));
+    assert!(!hit.snippet.contains(['<', '>', '\u{e000}', '\u{e001}']));
+    assert!(!hit.snippet.contains(char::is_control));
+    assert_eq!(
+        hit.snippet_segments
+            .iter()
+            .map(|s| s.text.as_str())
+            .collect::<String>(),
+        hit.snippet
+    );
+    assert_eq!(
+        hit.snippet_segments
+            .iter()
+            .filter(|s| s.highlighted)
+            .map(|s| s.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Café", "Café"]
+    );
+    assert_eq!(
+        bunsho_core::entries::get_entry(&pool, "unsafe")
+            .await
+            .unwrap()
+            .fields,
+        input
+    );
 }

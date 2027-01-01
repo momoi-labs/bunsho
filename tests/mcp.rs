@@ -581,12 +581,9 @@ async fn recall_returns_ranked_summaries_then_full_rationale(pool: PgPool) {
     assert_eq!(hits.len(), 2);
     assert_eq!(hits[0]["slug"], "reflector");
     assert!(hits[0]["rank"].as_f64().unwrap() > hits[1]["rank"].as_f64().unwrap());
-    assert!(
-        hits[0]["snippet"]
-            .as_str()
-            .unwrap()
-            .contains("<b>Telescope</b>")
-    );
+    let snippet = hits[0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("Telescope"));
+    assert!(!snippet.contains("<b>"));
     assert_eq!(hits[0]["summary"], "あ".repeat(280));
     assert!(hits[0].get("id").is_none());
     assert!(hits[0].get("content").is_none());
