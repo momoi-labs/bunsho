@@ -1,9 +1,10 @@
 use bunsho_core::operator;
 use bunsho_core::tokens::{
-    Scope, TokenError, create_token, list_tokens, revoke_token, verify_token,
+    Scope, TokenError, create_token, create_token_for, list_tokens, list_tokens_for, revoke_token,
+    revoke_token_for, verify_token,
 };
 use makami::token::{hash_token, is_valid_token, new_token};
-use sqlx::PgPool;
+use sqlx::{PgPool, types::Uuid};
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn token_management_requires_an_operator_and_valid_options(pool: PgPool) {
@@ -90,6 +91,10 @@ async fn secrets_scopes_expiration_and_revocation(pool: PgPool) {
         .await
         .unwrap();
     assert!(verify_token(&pool, &read).await.unwrap().is_none());
+    assert!(matches!(
+        create_token(&pool, "reader", &[Scope::Read], None).await,
+        Err(TokenError::DuplicateName)
+    ));
     revoke_token(&pool, "writer").await.unwrap();
     assert!(verify_token(&pool, &write).await.unwrap().is_none());
     assert!(matches!(
@@ -97,6 +102,11 @@ async fn secrets_scopes_expiration_and_revocation(pool: PgPool) {
         Err(TokenError::NotFound)
     ));
     revoke_token(&pool, &reader.id.to_string()).await.unwrap();
+    let replacement = create_token(&pool, "reader", &[Scope::Read], None)
+        .await
+        .unwrap();
+    assert!(verify_token(&pool, &replacement).await.unwrap().is_some());
+    revoke_token(&pool, "reader").await.unwrap();
     assert!(
         list_tokens(&pool)
             .await
@@ -149,4 +159,43 @@ async fn disabled_operators_cannot_use_or_touch_tokens(pool: PgPool) {
         .await
         .unwrap();
     assert!(verify_token(&pool, &raw).await.unwrap().is_some());
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn names_and_revocations_belong_to_one_operator(pool: PgPool) {
+    sqlx::query("DROP INDEX admin_users_one_operator_idx")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let owners: Vec<Uuid> = sqlx::query_scalar(
+        "INSERT INTO admin_users (username, password_hash) VALUES ('first', 'unused'), ('second', 'unused') RETURNING id"
+    ).fetch_all(&pool).await.unwrap();
+    let first = create_token_for(&pool, owners[0], "same", &[Scope::Read], None)
+        .await
+        .unwrap();
+    let second = create_token_for(&pool, owners[1], "same", &[Scope::Write], None)
+        .await
+        .unwrap();
+    assert_eq!(format!("{:?}", first.secret), "[REDACTED]");
+    assert!(!format!("{first:?}").contains(first.secret.expose()));
+    let listed = list_tokens_for(&pool, owners[0]).await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, first.info.id);
+    assert!(matches!(
+        revoke_token_for(&pool, owners[0], &second.info.id.to_string()).await,
+        Err(TokenError::NotFound)
+    ));
+    revoke_token_for(&pool, owners[0], "same").await.unwrap();
+    assert!(
+        verify_token(&pool, first.secret.expose())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        verify_token(&pool, second.secret.expose())
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
