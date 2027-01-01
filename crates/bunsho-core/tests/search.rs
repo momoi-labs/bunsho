@@ -108,6 +108,7 @@ async fn ties_use_timestamp_then_id_with_filters_before_limit(pool: PgPool) {
         status: Some(Status::Active),
         tag: Some("red"),
         limit: Some(1),
+        offset: None,
         include_archived: false,
     };
     let filtered = search(&pool, "orbit", &filters).await.unwrap();
@@ -116,7 +117,23 @@ async fn ties_use_timestamp_then_id_with_filters_before_limit(pool: PgPool) {
     let listed = list_entries(&pool, &filters).await.unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, hits[1].id);
+    let second_page = Filters {
+        offset: Some(1),
+        ..filters
+    };
+    assert_eq!(
+        search(&pool, "orbit", &second_page).await.unwrap()[0].id,
+        hits[2].id
+    );
+    assert_eq!(
+        list_entries(&pool, &second_page).await.unwrap()[0].id,
+        hits[2].id
+    );
     for filters in [
+        Filters {
+            offset: Some(u32::MAX),
+            ..Default::default()
+        },
         Filters {
             entry_type: Some(EntryType::Idea),
             ..Default::default()

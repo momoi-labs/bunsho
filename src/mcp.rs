@@ -481,6 +481,7 @@ impl Bunsho {
             status: input.status.map(Into::into),
             tag: input.tag.as_deref(),
             limit: Some(input.limit.unwrap_or(10).clamp(1, 50)),
+            offset: None,
             include_archived: false,
         };
         let hits = search::search(&self.pool, &input.query, &filters).await?;
@@ -599,6 +600,7 @@ impl Bunsho {
             status: input.status.map(Into::into),
             tag: input.tag.as_deref(),
             limit: Some(input.limit.unwrap_or(20).clamp(1, 100)),
+            offset: None,
             include_archived: input.include_archived.unwrap_or(false),
         })
         .await

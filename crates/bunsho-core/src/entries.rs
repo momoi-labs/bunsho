@@ -1,6 +1,8 @@
 mod links;
 pub use links::{Link, LinkKind, add_link, list_links, remove_link};
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize, Serializer};
 use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
@@ -47,7 +49,40 @@ pub struct Fields {
     pub skill_ref: Option<String>,
 }
 
+fn normalize_newlines(value: &str) -> Cow<'_, str> {
+    if value.contains('\r') {
+        Cow::Owned(value.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(value)
+    }
+}
+
 impl Fields {
+    fn text(&self) -> impl Iterator<Item = &String> {
+        [&self.title, &self.summary, &self.content, &self.rationale]
+            .into_iter()
+            .chain(&self.tags)
+            .chain(&self.source_thread)
+            .chain(&self.skill_ref)
+    }
+
+    fn normalized(&self) -> Cow<'_, Self> {
+        if !self.text().any(|s| s.contains('\r')) {
+            return Cow::Borrowed(self);
+        }
+        let lf = |s: &String| normalize_newlines(s).into_owned();
+        Cow::Owned(Self {
+            title: lf(&self.title),
+            summary: lf(&self.summary),
+            content: lf(&self.content),
+            rationale: lf(&self.rationale),
+            status: self.status,
+            tags: self.tags.iter().map(lf).collect(),
+            source_thread: self.source_thread.as_ref().map(lf),
+            skill_ref: self.skill_ref.as_ref().map(lf),
+        })
+    }
+
     fn validate_text(&self) -> Result<(), EntryError> {
         if self.tags.len() > MAX_TAGS
             || self
@@ -57,12 +92,7 @@ impl Fields {
         {
             return Err(EntryError::InvalidTags);
         }
-        for value in [&self.title, &self.summary, &self.content, &self.rationale]
-            .into_iter()
-            .chain(&self.tags)
-            .chain(&self.source_thread)
-            .chain(&self.skill_ref)
-        {
+        for value in self.text() {
             validate_text(value)?;
         }
         Ok(())
@@ -150,10 +180,15 @@ pub struct Filters<'a> {
     pub status: Option<Status>,
     pub tag: Option<&'a str>,
     pub limit: Option<u32>,
+    pub offset: Option<u32>,
     pub include_archived: bool,
 }
 
 impl Filters<'_> {
+    pub(crate) fn row_offset(&self) -> i64 {
+        i64::from(self.offset.unwrap_or_default())
+    }
+
     pub(crate) fn row_limit(&self) -> i64 {
         i64::from(self.limit.unwrap_or(50).min(200))
     }
@@ -162,7 +197,7 @@ impl Filters<'_> {
 #[derive(Debug, thiserror::Error)]
 pub enum EntryError {
     #[error(
-        "a slug must be at most {MAX_SLUG_LEN} characters and contain lowercase ASCII letters or digits separated by single hyphens"
+        "a slug must be at most {MAX_SLUG_LEN} characters and contain lowercase ASCII letters or digits separated by single hyphens. The slug 'new' is reserved"
     )]
     InvalidSlug,
     #[error("an entry can have at most {MAX_TAGS} tags of at most {MAX_TAG_CHARS} characters each")]
@@ -201,7 +236,8 @@ pub(crate) fn validate_text(value: &str) -> Result<(), EntryError> {
 }
 
 pub fn validate_slug(slug: &str) -> Result<(), EntryError> {
-    if slug.len() <= MAX_SLUG_LEN
+    if slug != "new"
+        && slug.len() <= MAX_SLUG_LEN
         && slug.split('-').all(|part| {
             !part.is_empty()
                 && part
@@ -232,13 +268,14 @@ pub async fn list_entries(pool: &PgPool, filters: &Filters<'_>) -> Result<Vec<En
            AND ($1::entry_type IS NULL OR entry_type = $1)
            AND ($2::entry_status IS NULL OR status = $2)
            AND ($3::text IS NULL OR tags @> ARRAY[$3])
-         ORDER BY updated_at DESC, id DESC LIMIT $4",
+         ORDER BY updated_at DESC, id DESC LIMIT $4 OFFSET $6",
     )
     .bind(filters.entry_type)
     .bind(filters.status)
     .bind(filters.tag)
     .bind(filters.row_limit())
     .bind(filters.include_archived)
+    .bind(filters.row_offset())
     .fetch_all(pool)
     .await?)
 }
@@ -271,12 +308,13 @@ pub async fn upsert_entry(
     change_note: &str,
 ) -> Result<Entry, EntryError> {
     validate_change(slug, actor, change_note)?;
+    let fields = fields.normalized();
     fields.validate_text()?;
     let mut tx = pool.begin().await?;
     let current = match lock_entry(&mut tx, slug).await {
         Err(EntryError::NotFound) => {
-            validate_fields(entry_type, fields)?;
-            if let Some(created) = try_insert(&mut tx, slug, entry_type, fields, actor).await? {
+            validate_fields(entry_type, &fields)?;
+            if let Some(created) = try_insert(&mut tx, slug, entry_type, &fields, actor).await? {
                 return commit_revision(tx, created, actor, change_note).await;
             }
             lock_entry(&mut tx, slug).await?
@@ -286,12 +324,12 @@ pub async fn upsert_entry(
     if current.entry_type != entry_type {
         return Err(EntryError::TypeConflict);
     }
-    validate_fields(entry_type, fields)?;
-    if current.fields == *fields {
+    validate_fields(entry_type, &fields)?;
+    if current.fields.normalized() == fields {
         tx.commit().await?;
         return Ok(current);
     }
-    let entry = replace_fields(&mut tx, current.id, fields).await?;
+    let entry = replace_fields(&mut tx, current.id, &fields).await?;
     commit_revision(tx, entry, actor, change_note).await
 }
 
@@ -384,7 +422,7 @@ async fn commit_revision(
     )
     .bind(entry.id)
     .bind(actor.label())
-    .bind(note)
+    .bind(normalize_newlines(note).as_ref())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -401,6 +439,15 @@ pub async fn archive_entry(pool: &PgPool, slug: &str) -> Result<(), EntryError> 
         .await?;
     tx.commit().await?;
     Ok(())
+}
+
+pub async fn unarchive_entry(pool: &PgPool, slug: &str) -> Result<Entry, EntryError> {
+    validate_slug(slug)?;
+    sqlx::query_as("UPDATE entries SET archived_at = NULL WHERE slug = $1 RETURNING *")
+        .bind(slug)
+        .fetch_optional(pool)
+        .await?
+        .ok_or(EntryError::NotFound)
 }
 
 async fn entry_id(pool: &PgPool, slug: &str) -> Result<Uuid, EntryError> {
@@ -447,7 +494,8 @@ pub async fn restore_revision(
     let mut tx = pool.begin().await?;
     let current = lock_entry(&mut tx, slug).await?;
     let previous = revision(&mut tx, current.id, number).await?;
-    previous.fields.validate_text()?;
-    let restored = replace_fields(&mut tx, current.id, &previous.fields).await?;
+    let fields = previous.fields.normalized();
+    fields.validate_text()?;
+    let restored = replace_fields(&mut tx, current.id, &fields).await?;
     commit_revision(tx, restored, actor, change_note).await
 }

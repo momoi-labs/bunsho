@@ -17,7 +17,7 @@ fn slug_is_one_or_more_lowercase_alphanumeric_components() {
     }
     for slug in [
         "", " ", "a b", "a\n", "/", "a/b", "../x", "a..b", "a\\b", "%2F", "%2f", "A", "-a", "a-",
-        "a--b", "a_b", "café",
+        "a--b", "a_b", "café", "new",
     ] {
         assert!(
             matches!(validate_slug(slug), Err(EntryError::InvalidSlug)),
@@ -81,7 +81,8 @@ async fn replace_restore_and_archive_preserve_history(pool: PgPool) {
     assert!(matches!(conflict, Err(EntryError::TypeConflict)));
     let invalid_type = upsert_entry(&pool, "one", EntryType::Idea, &original, operator, "").await;
     assert!(matches!(invalid_type, Err(EntryError::TypeConflict)));
-    let invalid_status = upsert_entry(&pool, "new", EntryType::Idea, &original, operator, "").await;
+    let invalid_status =
+        upsert_entry(&pool, "another", EntryType::Idea, &original, operator, "").await;
     assert!(matches!(invalid_status, Err(EntryError::InvalidIdeaStatus)));
     let second = topic(&pool, "one", &fields("replacement")).await;
     assert_eq!(second.fields, fields("replacement"));
@@ -126,6 +127,16 @@ async fn replace_restore_and_archive_preserve_history(pool: PgPool) {
     assert!(matches!(
         restore_revision(&pool, "one", 2, operator, "").await,
         Err(EntryError::ArchivedConflict)
+    ));
+    assert_eq!(unarchive_entry(&pool, "one").await.unwrap(), again);
+    assert_eq!(unarchive_entry(&pool, "one").await.unwrap(), again);
+    assert!(matches!(
+        unarchive_entry(&pool, "new").await,
+        Err(EntryError::InvalidSlug)
+    ));
+    assert!(matches!(
+        unarchive_entry(&pool, "missing").await,
+        Err(EntryError::NotFound)
     ));
     assert_eq!(list_revisions(&pool, "one").await.unwrap(), revisions);
 }
@@ -244,11 +255,44 @@ async fn nul_bytes_never_reach_entry_or_revision_bindings(pool: PgPool) {
         (Actor::Operator("a\0b"), ""),
         (Actor::Token("a\0b"), ""),
     ] {
-        let result = upsert_entry(&pool, "new", EntryType::Topic, &original, actor, note).await;
+        let result = upsert_entry(&pool, "another", EntryType::Topic, &original, actor, note).await;
         assert!(matches!(result, Err(EntryError::InvalidText)));
         let result = restore_revision(&pool, "orbit", 1, actor, note).await;
         assert!(matches!(result, Err(EntryError::InvalidText)));
     }
     assert_eq!(get_entry(&pool, "orbit").await.unwrap(), entry);
     assert_eq!(list_revisions(&pool, "orbit").await.unwrap().len(), 1);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn browser_newlines_do_not_create_extra_revisions(pool: PgPool) {
+    let input = |text: &str| Fields {
+        summary: text.into(),
+        content: text.into(),
+        rationale: text.into(),
+        tags: vec![text.into()],
+        source_thread: Some(text.into()),
+        skill_ref: Some(text.into()),
+        ..fields(text)
+    };
+    let browser = input("a\r\nb\rc");
+    let lf = input("a\nb\nc");
+    let actor = Actor::Operator("seba");
+    let first = upsert_entry(
+        &pool,
+        "lines",
+        EntryType::Topic,
+        &browser,
+        actor,
+        "a\r\nb\rc",
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.fields, lf);
+    assert_eq!(topic(&pool, "lines", &lf).await, first);
+    assert_eq!(topic(&pool, "lines", &browser).await, first);
+    let history = list_revisions(&pool, "lines").await.unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].change_note, "a\nb\nc");
+    assert_eq!(history[0].fields, lf);
 }
