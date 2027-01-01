@@ -20,6 +20,24 @@ For recovery without a terminal, pipe one line from a secret manager to
 `bunsho operator reset-password seba --password-stdin`. A reset signs out all
 browser sessions and leaves API tokens unchanged.
 
+## Run in Docker
+
+Set `DATABASE_URL` to a PostgreSQL 19 database reachable from the container.
+Set `BUNSHO_PUBLIC_URL` to the HTTPS origin served by your reverse proxy.
+Stop the old server before migrating. Migration 0004 changes how token names
+are reserved, so older binaries can no longer create tokens after the upgrade.
+
+```bash
+docker build -t bunsho .
+docker run --rm --read-only --cap-drop=ALL -e DATABASE_URL bunsho migrate
+docker run --rm -it --read-only --cap-drop=ALL -e DATABASE_URL bunsho operator init seba
+docker run --read-only --cap-drop=ALL -e DATABASE_URL -e BUNSHO_PUBLIC_URL \
+  -p 127.0.0.1:8080:8080 bunsho
+```
+
+Skip `operator init` when upgrading. Point the proxy at `http://localhost:8080`.
+Check `/readyz` for a 200 response before routing traffic.
+
 ## Connect an MCP client
 
 After you initialize the operator, create an API token for each agent. For a
