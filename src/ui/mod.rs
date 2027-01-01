@@ -26,6 +26,9 @@ use crate::auth::Auth;
 
 path_param!(pub(crate) slug);
 
+#[derive(Clone, Copy)]
+pub(crate) struct PasswordRateLimited;
+
 pub(crate) fn router(auth: Auth, pool: PgPool) -> Router {
     Router::builder()
         .with(auth)
