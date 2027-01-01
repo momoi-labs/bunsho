@@ -105,7 +105,7 @@ pub(super) async fn new_entry(cx: &Cx) -> Result<impl View> {
     };
     Ok(view! {
         console_shell(username: &operator.username, active: Nav::Entries, page_title: "New entry",
-            editor(form: form, editing: false, error: None)
+            editor(form: form, heading: "New entry", editing: false, error: None)
         )
     })
 }
@@ -138,7 +138,7 @@ pub(super) async fn create_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result
         Err(message) => Ok(view! {
             (StatusCode::UNPROCESSABLE_ENTITY)
             console_shell(username: &operator.username, active: Nav::Entries, page_title: "New entry",
-                editor(form: form, editing: false, error: Some(message))
+                editor(form: form, heading: "New entry", editing: false, error: Some(message))
             )
         }),
     }
@@ -162,7 +162,7 @@ pub(super) async fn edit_entry(cx: &Cx) -> Result<impl View> {
     let error = archived.then(|| "This entry is archived. Unarchive it before editing.".to_owned());
     Ok(view! {
         console_shell(username: &operator.username, active: Nav::Entries, page_title: &title,
-            editor(form: form, editing: true, error: error)
+            editor(form: form, heading: &title, editing: true, error: error)
         )
     })
 }
@@ -195,7 +195,7 @@ pub(super) async fn update_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result
             Ok(view! {
                 (StatusCode::UNPROCESSABLE_ENTITY)
                 console_shell(username: &operator.username, active: Nav::Entries, page_title: &title,
-                    editor(form: form, editing: true, error: Some(message))
+                    editor(form: form, heading: &title, editing: true, error: Some(message))
                 )
             })
         }
@@ -206,12 +206,12 @@ pub(super) async fn update_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result
 async fn editor(
     cx: &Cx,
     form: EntryForm,
+    heading: &str,
     editing: bool,
     error: Option<String>,
 ) -> Result<impl View> {
     let entry_type = parse_type(&form.entry_type).unwrap_or(EntryType::Topic);
     let status = parse_status(&form.status).unwrap_or(Status::Spark);
-    let heading = if editing { "Edit entry" } else { "New entry" };
     let submit = if editing {
         "Save changes"
     } else {
@@ -232,86 +232,84 @@ async fn editor(
         href!(super::entries::home).resolve(cx).to_string()
     };
     Ok(view! {
-        <div class="form-page" data-width="left">
-            <div class="page-header" data-slot="page-header">
-                <h1 class="t-h1" data-slot="page-header-title">(heading)</h1>
-            </div>
-            <div class="card" data-slot="card">
-                <div class="card-body" data-slot="card-content">
-                    <form class="form stack" method="post" action=(action)>
-                        if let Some(message) = error {
-                            alert(tone: "danger", title: "The entry was not saved", detail: Some(message))
+        <div class="page-header" data-slot="page-header">
+            <h1 class="t-h1" data-slot="page-header-title">(heading)</h1>
+        </div>
+        <div class="card form-page" data-slot="card" data-width="left">
+            <form class="form" method="post" action=(action)>
+                <div class="form-body">
+                    if let Some(message) = error {
+                        alert(tone: "danger", title: "The entry was not saved", detail: Some(message))
+                    }
+                    <div class="field">
+                        <label for="slug">"Slug"</label>
+                        <input id="slug" name="slug" class="input t-mono" value=(form.slug.as_str())
+                            required=(true) readonly=(editing) autocapitalize="none" spellcheck="false">
+                        if !editing {
+                            <p class="field-hint">"Lowercase letters, digits and single hyphens. Cannot change later."</p>
                         }
-                        <div class="form-body stack">
-                            <div class="field">
-                                <label for="slug">"Slug"</label>
-                                <input id="slug" name="slug" class="input t-mono" value=(form.slug.as_str())
-                                    required=(true) readonly=(editing) autocapitalize="none" spellcheck="false">
-                                <p class="field-hint">"Lowercase letters, digits and single hyphens. Cannot change later."</p>
-                            </div>
-                            <div class="field">
-                                <label for="entry_type">"Type"</label>
-                                if editing {
-                                    <input id="entry_type" name="entry_type" class="input" value=(type_value(entry_type)) readonly=(true)>
-                                } else {
-                                    <select id="entry_type" name="entry_type" class="select">
-                                        for t in ENTRY_TYPES {
-                                            <option value=(type_value(t)) selected=(t == entry_type)>(type_label(t))</option>
-                                        }
-                                    </select>
+                    </div>
+                    <div class="field">
+                        <label for="entry_type">"Type"</label>
+                        if editing {
+                            <input id="entry_type" name="entry_type" class="input" value=(type_value(entry_type)) readonly=(true)>
+                        } else {
+                            <select id="entry_type" name="entry_type" class="select">
+                                for t in ENTRY_TYPES {
+                                    <option value=(type_value(t)) selected=(t == entry_type)>(type_label(t))</option>
                                 }
-                            </div>
-                            <div class="field">
-                                <label for="title">"Title"</label>
-                                <input id="title" name="title" class="input" value=(form.title.as_str()) required=(true)>
-                            </div>
-                            <div class="field">
-                                <label for="status">"Status"</label>
-                                <select id="status" name="status" class="select">
-                                    for s in STATUSES {
-                                        <option value=(status_value(s)) selected=(s == status)>(status_label(s))</option>
-                                    }
-                                </select>
-                            </div>
-                            <div class="field">
-                                <label for="summary">"Summary"</label>
-                                <textarea id="summary" name="summary" class="textarea" rows="2">(form.summary.as_str())</textarea>
-                            </div>
-                            <div class="field">
-                                <label for="rationale">"Rationale"</label>
-                                <textarea id="rationale" name="rationale" class="textarea" rows="4">(form.rationale.as_str())</textarea>
-                                <p class="field-hint">"Why this entry exists or why the decision was made."</p>
-                            </div>
-                            <div class="field">
-                                <label for="content">"Content"</label>
-                                <textarea id="content" name="content" class="textarea t-mono" rows="10">(form.content.as_str())</textarea>
-                                <p class="field-hint">"Plain text. Line breaks are kept."</p>
-                            </div>
-                            <div class="field">
-                                <label for="tags">"Tags"</label>
-                                <input id="tags" name="tags" class="input" value=(form.tags.as_str())>
-                                <p class="field-hint">"Separate tags with commas."</p>
-                            </div>
-                            <div class="field">
-                                <label for="source_thread">"Source thread"</label>
-                                <input id="source_thread" name="source_thread" class="input" value=(form.source_thread.as_str())>
-                            </div>
-                            <div class="field">
-                                <label for="skill_ref">"Skill reference"</label>
-                                <input id="skill_ref" name="skill_ref" class="input" value=(form.skill_ref.as_str())>
-                            </div>
-                            <div class="field">
-                                <label for="change_note">"Change note"</label>
-                                <input id="change_note" name="change_note" class="input" value=(form.change_note.as_str())>
-                            </div>
-                        </div>
-                        <div class="form-actions">
-                            <a href=(cancel) class="btn btn-ghost">"Cancel"</a>
-                            <button type="submit" class="btn btn-primary">(submit)</button>
-                        </div>
-                    </form>
+                            </select>
+                        }
+                    </div>
+                    <div class="field">
+                        <label for="title">"Title"</label>
+                        <input id="title" name="title" class="input" value=(form.title.as_str()) required=(true)>
+                    </div>
+                    <div class="field">
+                        <label for="status">"Status"</label>
+                        <select id="status" name="status" class="select">
+                            for s in STATUSES {
+                                <option value=(status_value(s)) selected=(s == status)>(status_label(s))</option>
+                            }
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="summary">"Summary"</label>
+                        <textarea id="summary" name="summary" class="textarea" rows="2">(form.summary.as_str())</textarea>
+                    </div>
+                    <div class="field">
+                        <label for="rationale">"Rationale"</label>
+                        <textarea id="rationale" name="rationale" class="textarea" rows="4">(form.rationale.as_str())</textarea>
+                        <p class="field-hint">"Why this entry exists or why the decision was made."</p>
+                    </div>
+                    <div class="field">
+                        <label for="content">"Content"</label>
+                        <textarea id="content" name="content" class="textarea t-mono" rows="10">(form.content.as_str())</textarea>
+                        <p class="field-hint">"Plain text. Line breaks are kept."</p>
+                    </div>
+                    <div class="field">
+                        <label for="tags">"Tags"</label>
+                        <input id="tags" name="tags" class="input" value=(form.tags.as_str())>
+                        <p class="field-hint">"Separate tags with commas."</p>
+                    </div>
+                    <div class="field">
+                        <label for="source_thread">"Source thread"</label>
+                        <input id="source_thread" name="source_thread" class="input" value=(form.source_thread.as_str())>
+                    </div>
+                    <div class="field">
+                        <label for="skill_ref">"Skill reference"</label>
+                        <input id="skill_ref" name="skill_ref" class="input" value=(form.skill_ref.as_str())>
+                    </div>
+                    <div class="field">
+                        <label for="change_note">"Change note"</label>
+                        <input id="change_note" name="change_note" class="input" value=(form.change_note.as_str())>
+                    </div>
                 </div>
-            </div>
+                <div class="form-actions">
+                    <a href=(cancel) class="btn btn-ghost">"Cancel"</a>
+                    <button type="submit" class="btn btn-primary">(submit)</button>
+                </div>
+            </form>
         </div>
     })
 }

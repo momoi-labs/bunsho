@@ -159,12 +159,12 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
     let searching = !q.is_empty();
     Ok(view! {
         console_shell(username: &operator.username, active: Nav::Entries, page_title: "Entries", wide: true,
-            <div class="page-header" data-slot="page-header">
-                <div class="page-header-row" data-slot="page-header-row">
+            <div class="between" data-slot="page-header-row">
+                <div class="page-header" data-slot="page-header">
                     <h1 class="t-h1" data-slot="page-header-title">"Entries"</h1>
-                    <div class="page-header-actions" data-slot="page-header-actions">
-                        <a href=(href!(new_entry)) class="btn btn-primary">"New entry"</a>
-                    </div>
+                </div>
+                <div class="row-wrap" data-slot="page-header-actions">
+                    <a href=(href!(new_entry)) class="btn btn-primary">"New entry"</a>
                 </div>
             </div>
             if empty_database {
