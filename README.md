@@ -4,8 +4,6 @@ Bunsho (文書, "document") is a self-hosted knowledge base for one operator and
 their agents. It keeps topics, decisions, ideas and learnings searchable, with
 every revision.
 
-Today it is only the foundation: the schema, sign-in and an empty home page.
-
 ## Run it locally
 
 You need [mise](https://mise.jdx.dev) and a running Docker.
@@ -18,6 +16,61 @@ mise run dev                  # http://localhost:3000
 
 `operator-init` works once. To start over, delete the local database with
 `mise run down -v`.
+
+## Connect an MCP client
+
+After you initialize the operator, create an API token for each agent. For a
+read-only agent with a 30-day token, run the following commands.
+
+```bash
+bunsho token create --name researcher --scopes read --expires-days 30
+bunsho token list
+```
+
+Save the credential when `create` prints it. Bunsho stores only its hash.
+`list` shows the token's ID, name, scopes and dates. Use
+`--scopes read,write` for an agent that also updates entries. That's the default.
+A `write` token alone cannot read entries. Omit `--expires-days` for a token
+without an expiry. To revoke a token immediately, run
+`bunsho token revoke researcher` or supply its ID in place of the name.
+
+Set the client's transport to Streamable HTTP and its URL to
+`http://localhost:3000/mcp` for local development or
+`https://bunsho.home.lan/mcp` for an HTTPS deployment at that origin.
+Send the API token as a Bearer credential on every request. Browser cookies
+do not authenticate MCP calls. The endpoint is stateless and accepts only
+`POST` with a JSON body up to 1 MiB.
+
+With the token in `BUNSHO_TOKEN`, check that `tools/list` returns six tools.
+The client must accept both JSON and server-sent events, even when the
+response is JSON.
+
+```bash
+curl --fail-with-body http://localhost:3000/mcp \
+  -H "Authorization: Bearer $BUNSHO_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+```
+
+| Tool | Scope | Behavior |
+| --- | --- | --- |
+| `bunsho_search` | `read` | Ranks matches for `query` and returns snippets and summaries. |
+| `bunsho_get` | `read` | Returns the entry and its rationale by `slug`. Specify `revision_no` for an immutable snapshot. Links are always current and omitted by default for snapshots. |
+| `bunsho_list` | `read` | Filters summaries by `entry_type`, `status` or `tag`. Set `include_archived` to include archived entries. |
+| `bunsho_recent` | `read` | Lists unarchived entries by latest update, newest first. |
+| `bunsho_upsert` | `write` | Creates or fully replaces an entry. Changed fields create a new revision. |
+| `bunsho_link` | `write` | Adds or removes a directed link. For example, `from_slug` supersedes `to_slug`. |
+
+Call `bunsho_get` before updating an existing slug. Send the full entry with
+`entry_type`, `title`, `summary`, `content`, `rationale`, `status`, `tags` and
+`change_note`. Include `source_thread` when distilling a thread. Omitting
+`source_thread` or `skill_ref` clears that field.
+
+Behind a reverse proxy, preserve the original `Host` header, including any
+non-default port. Bunsho checks it against `BUNSHO_PUBLIC_URL` and ignores
+`X-Forwarded-Host`. Clients may omit `Origin`. When present, it must match the
+configured scheme, host and port.
 
 ## Check a change
 
@@ -33,7 +86,7 @@ CI runs the same command.
 | --- | --- |
 | `bunsho migrate` | Applies pending migrations. `serve` never does it for you. |
 | `bunsho operator init <username>` | Creates the operator. |
-| `bunsho serve` | Serves the UI, `/healthz` (process is up) and `/readyz` (database answers). |
+| `bunsho serve` | Serves the UI, `/api/v1`, `/mcp`, `/healthz` (process is up) and `/readyz` (database answers). |
 
 | Variable | Required | Meaning |
 | --- | --- | --- |

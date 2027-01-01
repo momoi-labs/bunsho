@@ -13,6 +13,7 @@ pub struct Hit {
     pub slug: String,
     pub entry_type: EntryType,
     pub title: String,
+    pub summary: String,
     pub status: Status,
     pub tags: Vec<String>,
     #[serde(serialize_with = "serialize_time")]
@@ -47,7 +48,7 @@ pub async fn search(
              ORDER BY rank DESC, updated_at DESC, id DESC
              LIMIT $5
          )
-         SELECT e.id, e.slug, e.entry_type, e.title, e.status, e.tags, e.updated_at, r.rank,
+         SELECT e.id, e.slug, e.entry_type, e.title, e.summary, e.status, e.tags, e.updated_at, r.rank,
                 ts_headline('simple', concat_ws(' ', e.title, e.summary, e.rationale, e.content),
                             r.q, 'MaxFragments=2') AS snippet
          FROM ranked r JOIN entries e ON e.id = r.id

@@ -42,6 +42,8 @@ async fn weighted_text_fuzzy_title_and_exact_tag(pool: PgPool) {
     assert_eq!(hits.len(), 4);
     assert_eq!(hits[0].slug, "title");
     assert_eq!(hits[3].slug, "content");
+    let summary = hits.iter().find(|hit| hit.slug == "summary").unwrap();
+    assert_eq!(summary.summary, "Telescope");
     assert!(hits[0].rank > hits[1].rank);
     assert_eq!(hits[1].rank, hits[2].rank);
     assert!(hits[2].rank > hits[3].rank);
