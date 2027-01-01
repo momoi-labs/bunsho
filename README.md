@@ -72,6 +72,14 @@ non-default port. Bunsho checks it against `BUNSHO_PUBLIC_URL` and ignores
 `X-Forwarded-Host`. Clients may omit `Origin`. When present, it must match the
 configured scheme, host and port.
 
+## Skills
+
+This repository includes three agent skills under [`skills/`](skills):
+
+- [`bunsho-recall`](skills/bunsho-recall/SKILL.md): query Bunsho before making cross-repo technology choices, weighing trade-offs, or searching the web.
+- [`bunsho-save`](skills/bunsho-save/SKILL.md): create or update a single cross-repo entry with explicit rationale, change notes, and links.
+- [`bunsho-harvest`](skills/bunsho-harvest/SKILL.md): user-invoked distillation of completed threads or session work into Bunsho entries.
+
 ## Check a change
 
 ```bash
@@ -103,5 +111,6 @@ CI runs the same command.
 - `crates/bunsho-core`: schema and domain rules. It never imports the UI framework.
 - `src`: the server, sign-in and the Topcoat UI.
 - `migrations`: numbered SQL migrations.
+- `skills`: repo-local agent skills (`bunsho-recall`, `bunsho-save`, `bunsho-harvest`).
 - [`CONTEXT.md`](CONTEXT.md): the words this project uses.
 - [`docs/adr`](docs/adr): why things are the way they are.
