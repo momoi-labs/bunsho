@@ -1,3 +1,4 @@
+use std::fmt;
 use std::str::FromStr;
 
 use makami::token::{hash_token, is_valid_token, new_token};
@@ -64,6 +65,26 @@ pub struct TokenInfo {
     pub revoked_at: Option<DateTime<Utc>>,
 }
 
+pub struct TokenSecret(String);
+
+impl TokenSecret {
+    pub fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Debug for TokenSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[REDACTED]")
+    }
+}
+
+#[derive(Debug)]
+pub struct CreatedToken {
+    pub info: TokenInfo,
+    pub secret: TokenSecret,
+}
+
 #[derive(Debug, FromRow)]
 pub struct VerifiedToken {
     pub id: Uuid,
@@ -90,6 +111,18 @@ pub async fn create_token(
     scopes: &[Scope],
     expires_days: Option<i32>,
 ) -> Result<String, TokenError> {
+    let created =
+        create_token_for(pool, operator_id(pool).await?, name, scopes, expires_days).await?;
+    Ok(created.secret.0)
+}
+
+pub async fn create_token_for(
+    pool: &PgPool,
+    operator_id: Uuid,
+    name: &str,
+    scopes: &[Scope],
+    expires_days: Option<i32>,
+) -> Result<CreatedToken, TokenError> {
     if name.trim().is_empty() {
         return Err(TokenError::BlankName);
     }
@@ -99,48 +132,59 @@ pub async fn create_token(
     if expires_days.is_some_and(|days| days <= 0) {
         return Err(TokenError::InvalidExpiry);
     }
-    let operator = operator_id(pool).await?;
-    let raw = format!("{PREFIX}{}", new_token());
-    let result = sqlx::query(
+    let secret = TokenSecret(format!("{PREFIX}{}", new_token()));
+    let info = sqlx::query_as(
         "INSERT INTO api_tokens (operator_id, name, token_hash, scopes, expires_at)
          VALUES ($1, $2, $3, $4, now() + make_interval(days => $5))
-         ON CONFLICT (operator_id, name) DO NOTHING",
+         ON CONFLICT (operator_id, name) WHERE revoked_at IS NULL DO NOTHING
+         RETURNING id, name, scopes, created_at, last_used_at, expires_at, revoked_at",
     )
-    .bind(operator)
+    .bind(operator_id)
     .bind(name)
-    .bind(hash_token(&raw).as_slice())
+    .bind(hash_token(secret.expose()).as_slice())
     .bind(scopes)
     .bind(expires_days)
-    .execute(pool)
-    .await?;
-    if result.rows_affected() == 0 {
-        return Err(TokenError::DuplicateName);
-    }
-    Ok(raw)
+    .fetch_optional(pool)
+    .await?
+    .ok_or(TokenError::DuplicateName)?;
+    Ok(CreatedToken { info, secret })
 }
 
 pub async fn list_tokens(pool: &PgPool) -> Result<Vec<TokenInfo>, TokenError> {
-    let operator = operator_id(pool).await?;
+    list_tokens_for(pool, operator_id(pool).await?).await
+}
+
+pub async fn list_tokens_for(
+    pool: &PgPool,
+    operator_id: Uuid,
+) -> Result<Vec<TokenInfo>, TokenError> {
     Ok(sqlx::query_as(
         "SELECT id, name, scopes, created_at, last_used_at, expires_at, revoked_at
          FROM api_tokens WHERE operator_id = $1 ORDER BY created_at, id",
     )
-    .bind(operator)
+    .bind(operator_id)
     .fetch_all(pool)
     .await?)
 }
 
 pub async fn revoke_token(pool: &PgPool, name_or_id: &str) -> Result<(), TokenError> {
-    let operator = operator_id(pool).await?;
+    revoke_token_for(pool, operator_id(pool).await?, name_or_id).await
+}
+
+pub async fn revoke_token_for(
+    pool: &PgPool,
+    operator_id: Uuid,
+    name_or_id: &str,
+) -> Result<(), TokenError> {
     let result = sqlx::query(
         "UPDATE api_tokens SET revoked_at = now()
-         WHERE revoked_at IS NULL AND id = (
+         WHERE revoked_at IS NULL AND operator_id = $1 AND id = (
              SELECT id FROM api_tokens
-             WHERE operator_id = $1 AND (id = $2 OR name = $3)
+             WHERE operator_id = $1 AND revoked_at IS NULL AND (id = $2 OR name = $3)
              ORDER BY (id = $2) DESC LIMIT 1
          )",
     )
-    .bind(operator)
+    .bind(operator_id)
     .bind(Uuid::parse_str(name_or_id).ok())
     .bind(name_or_id)
     .execute(pool)

@@ -60,3 +60,45 @@ async fn upgrade_populates_and_maintains_weights(pool: PgPool) {
     ).fetch_one(&pool).await.unwrap();
     assert!(updated);
 }
+
+#[sqlx::test(migrations = false)]
+async fn upgrade_releases_only_revoked_names(pool: PgPool) {
+    use bunsho_core::tokens::{Scope, TokenError, create_token, list_tokens, revoke_token};
+
+    Migrator::with_migrations(
+        MIGRATOR
+            .iter()
+            .filter(|m| m.version <= 3)
+            .cloned()
+            .collect(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "WITH owner AS (
+            INSERT INTO admin_users (username, password_hash) VALUES ('seba', 'unused') RETURNING id
+         )
+         INSERT INTO api_tokens (operator_id, name, token_hash, scopes, revoked_at)
+         SELECT id, 'active', 'a'::bytea, ARRAY['read'], NULL FROM owner
+         UNION ALL SELECT id, 'revoked', 'b'::bytea, ARRAY['read'], now() FROM owner",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    MIGRATOR.run(&pool).await.unwrap();
+    assert!(matches!(
+        create_token(&pool, "active", &[Scope::Read], None).await,
+        Err(TokenError::DuplicateName)
+    ));
+    create_token(&pool, "revoked", &[Scope::Read], None)
+        .await
+        .unwrap();
+    revoke_token(&pool, "revoked").await.unwrap();
+    create_token(&pool, "revoked", &[Scope::Write], None)
+        .await
+        .unwrap();
+    let tokens = list_tokens(&pool).await.unwrap();
+    assert_eq!(tokens.len(), 4);
+    assert_eq!(tokens.iter().filter(|t| t.revoked_at.is_some()).count(), 2);
+}

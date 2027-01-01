@@ -33,6 +33,8 @@ Save the credential when `create` prints it. Bunsho stores only its hash.
 A `write` token alone cannot read entries. Omit `--expires-days` for a token
 without an expiry. To revoke a token immediately, run
 `bunsho token revoke researcher` or supply its ID in place of the name.
+Revocation frees the name for reuse. Expired tokens keep their names until
+you revoke them.
 
 Set the client's transport to Streamable HTTP and its URL to
 `http://localhost:3000/mcp` for local development or
