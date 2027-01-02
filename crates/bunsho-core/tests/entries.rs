@@ -38,7 +38,10 @@ async fn tag_limits_count_characters_and_preserve_the_previous_revision(pool: Pg
             "orbit",
             EntryType::Topic,
             &input,
-            Actor::Token("writer"),
+            Actor::Token {
+                owner: "seba",
+                name: "writer",
+            },
             "",
         )
         .await;
@@ -53,7 +56,7 @@ async fn replace_restore_and_archive_preserve_history(pool: PgPool) {
     operator::init(&pool, "seba", "correct horse battery")
         .await
         .unwrap();
-    let operator = Actor::Operator("seba");
+    let operator = Actor::User("seba");
     let original = Fields {
         summary: "summary".into(),
         content: "content".into(),
@@ -90,8 +93,8 @@ async fn replace_restore_and_archive_preserve_history(pool: PgPool) {
     assert_eq!(second.created_by, first.created_by);
     let history = list_revisions(&pool, "one").await.unwrap();
     assert_eq!(history.len(), 2);
-    assert_eq!(history[0].actor_label, "token:writer");
-    assert_eq!(history[1].actor_label, "operator:seba");
+    assert_eq!(history[0].actor_label, "token:seba/writer");
+    assert_eq!(history[1].actor_label, "user:seba");
     assert_eq!(history[1].change_note, "created");
     assert_eq!(get_revision(&pool, "one", 2).await.unwrap(), history[0]);
     assert!(matches!(
@@ -164,7 +167,16 @@ async fn first_writers_and_restores_serialize_on_one_slug(pool: PgPool) {
     );
     let replacement = fields("another");
     let (restored, updated) = tokio::join!(
-        restore_revision(&pool, "race", 1, Actor::Token("other"), "restore"),
+        restore_revision(
+            &pool,
+            "race",
+            1,
+            Actor::Token {
+                owner: "seba",
+                name: "other"
+            },
+            "restore"
+        ),
         topic(&pool, "race", &replacement)
     );
     let restored = restored.unwrap();
@@ -219,7 +231,10 @@ async fn links_are_directed_and_typed(pool: PgPool) {
 async fn nul_bytes_never_reach_entry_or_revision_bindings(pool: PgPool) {
     let original = fields("Original");
     let entry = topic(&pool, "orbit", &original).await;
-    let actor = Actor::Token("writer");
+    let actor = Actor::Token {
+        owner: "seba",
+        name: "writer",
+    };
     for bad in [
         fields("a\0b"),
         Fields {
@@ -252,8 +267,14 @@ async fn nul_bytes_never_reach_entry_or_revision_bindings(pool: PgPool) {
     }
     for (actor, note) in [
         (actor, "a\0b"),
-        (Actor::Operator("a\0b"), ""),
-        (Actor::Token("a\0b"), ""),
+        (Actor::User("a\0b"), ""),
+        (
+            Actor::Token {
+                owner: "seba",
+                name: "a\0b",
+            },
+            "",
+        ),
     ] {
         let result = upsert_entry(&pool, "another", EntryType::Topic, &original, actor, note).await;
         assert!(matches!(result, Err(EntryError::InvalidText)));
@@ -277,7 +298,7 @@ async fn browser_newlines_do_not_create_extra_revisions(pool: PgPool) {
     };
     let browser = input("a\r\nb\rc");
     let lf = input("a\nb\nc");
-    let actor = Actor::Operator("seba");
+    let actor = Actor::User("seba");
     let first = upsert_entry(
         &pool,
         "lines",
@@ -299,7 +320,7 @@ async fn browser_newlines_do_not_create_extra_revisions(pool: PgPool) {
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
 async fn create_refuses_an_existing_slug_without_touching_it(pool: PgPool) {
-    let actor = Actor::Operator("seba");
+    let actor = Actor::User("seba");
     let first = create_entry(
         &pool,
         "once",

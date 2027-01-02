@@ -1,3 +1,5 @@
+mod common;
+
 use std::io::Write;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::process::{Command, Stdio};
@@ -11,9 +13,10 @@ use axum::response::Response;
 use bunsho::auth::{Auth, PasswordChange};
 use bunsho::server;
 use bunsho_core::operator;
+use bunsho_core::users::{Role, create_user, disable_user, get_user, reset_user_password};
 use http_body_util::BodyExt;
 use makami::axum::TrustedProxies;
-use makami::password::{PasswordError, generate_temp_password};
+use makami::password::{DUMMY_HASH, PasswordError, generate_temp_password};
 use makami::postgres::StoreError;
 use sqlx::{ConnectOptions, PgPool, types::Uuid};
 use tower::ServiceExt;
@@ -263,7 +266,7 @@ async fn password_change_checks_current_password_and_backs_off(pool: PgPool) {
     let app = local_app(&pool).await;
     let auth = Auth::new(pool, false).unwrap();
     let headers = session(&app).await;
-    let id = auth.operator(&headers).await.unwrap().unwrap().id;
+    let id = auth.session_user(&headers).await.unwrap().unwrap().id;
     let new = generate_temp_password();
     assert_eq!(
         auth.change_password(id, "wrong".into(), new.clone(), &headers, Some(LOCALHOST))
@@ -290,7 +293,7 @@ async fn password_change_checks_current_password_and_backs_off(pool: PgPool) {
             min_len: 12
         }))
     ));
-    assert!(auth.operator(&headers).await.unwrap().is_some());
+    assert!(auth.session_user(&headers).await.unwrap().is_some());
     assert_eq!(
         sign_in(&app, PASSWORD).await.status(),
         StatusCode::SEE_OTHER
@@ -303,7 +306,7 @@ async fn password_change_requires_and_keeps_only_the_callers_live_session(pool: 
     let auth = Auth::new(pool, false).unwrap();
     let current = session(&app).await;
     let second = session(&app).await;
-    let id = auth.operator(&current).await.unwrap().unwrap().id;
+    let id = auth.session_user(&current).await.unwrap().unwrap().id;
     let new = generate_temp_password();
     for (owner, headers) in [(Uuid::nil(), &current), (id, &HeaderMap::new())] {
         assert_eq!(
@@ -319,8 +322,8 @@ async fn password_change_requires_and_keeps_only_the_callers_live_session(pool: 
             .unwrap(),
         PasswordChange::Changed
     );
-    assert_eq!(auth.operator(&current).await.unwrap().unwrap().id, id);
-    assert!(auth.operator(&second).await.unwrap().is_none());
+    assert_eq!(auth.session_user(&current).await.unwrap().unwrap().id, id);
+    assert!(auth.session_user(&second).await.unwrap().is_none());
     assert_eq!(
         auth.change_password(id, new.clone(), PASSWORD.into(), &second, None)
             .await
@@ -359,7 +362,7 @@ async fn reset_password_reads_one_line_and_revokes_every_session(pool: PgPool) {
         assert!(!String::from_utf8_lossy(stream).contains(&new));
     }
     for headers in sessions {
-        assert!(auth.operator(&headers).await.unwrap().is_none());
+        assert!(auth.session_user(&headers).await.unwrap().is_none());
     }
     assert_eq!(sign_in(&app, &new).await.status(), StatusCode::SEE_OTHER);
     assert_eq!(
@@ -425,7 +428,7 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     assert_eq!(edited.status(), StatusCode::SEE_OTHER);
 
     let history = text(get(&app, "/entries/first?tab=history", &cookie).await).await;
-    assert!(history.contains("operator:seba"), "{history}");
+    assert!(history.contains("user:seba"), "{history}");
     assert!(!history.contains("diff-viewer"), "{history}");
     assert!(history.find("id=\"rev-2\"") < history.find("id=\"rev-1\""));
     for query in [
@@ -519,6 +522,7 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
         "/settings/tokens".to_owned(),
         format!("/settings/tokens/{}/revoke", token.info.id),
         "/settings/password".to_owned(),
+        "/password/setup".to_owned(),
     ] {
         let cross_site = Request::post(&path)
             .header("sec-fetch-site", "cross-site")
@@ -652,7 +656,10 @@ async fn seed(pool: &PgPool, slug: &str, fields: bunsho_core::entries::Fields) {
         slug,
         bunsho_core::entries::EntryType::Topic,
         &fields,
-        bunsho_core::entries::Actor::Token("api"),
+        bunsho_core::entries::Actor::Token {
+            owner: "seba",
+            name: "api",
+        },
         "",
     )
     .await
@@ -761,6 +768,9 @@ async fn unchanged_tags_with_commas_survive_an_edit(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(entry.fields.tags, ["a", "b"]);
+    let compare = "/entries/tagged?tab=history&action=compare&rev=2&rev=3";
+    let diff = text(get(&app, compare, &cookie).await).await;
+    assert!(diff.contains("&quot;a,b&quot;, c") || diff.contains("\"a,b\", c"));
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
@@ -939,4 +949,271 @@ async fn settings_route_limits_cap_bursts_per_client_ip(pool: PgPool) {
 
     let other = submit(&app, "/settings/password", &cookie, mismatch).await;
     assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+const SETUP: &str = "/password/setup";
+
+async fn temporary_user(pool: &PgPool) -> (Router, String) {
+    let auth = Auth::new(pool.clone(), false).unwrap();
+    let (actor, hash) = common::admin_session(pool).await;
+    let created = create_user(pool, auth.passwords(), actor, &hash, "seba", Role::Member)
+        .await
+        .unwrap();
+    (
+        app(pool, "http://localhost:3000"),
+        created.temporary_password.expose().to_owned(),
+    )
+}
+
+async fn temporary_session(pool: &PgPool) -> (Router, String) {
+    let (app, password) = temporary_user(pool).await;
+    let response = sign_in(&app, &password).await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&response), SETUP);
+    (app, cookie_pair(response.headers()))
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn only_one_login_can_consume_a_temporary_password(pool: PgPool) {
+    let (first, password) = temporary_user(&pool).await;
+    let second = app(&pool, "http://localhost:3000");
+    let (a, b) = tokio::join!(sign_in(&first, &password), sign_in(&second, &password));
+    let (winner, loser) = if a.status() == StatusCode::SEE_OTHER {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    assert_eq!(winner.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&winner), SETUP);
+    assert_eq!(loser.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!loser.headers().contains_key(header::SET_COOKIE));
+    let used: bool = sqlx::query_scalar(
+        "SELECT password_temporary AND password_hash = $1 FROM admin_users WHERE username = 'seba'",
+    )
+    .bind(DUMMY_HASH)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(used);
+    let replay = sign_in(&app(&pool, "http://localhost:3000"), &password).await;
+    assert_eq!(replay.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        get_user(&pool, operator_id(&pool).await)
+            .await
+            .unwrap()
+            .active_sessions,
+        1
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn temporary_sessions_can_only_set_a_password_or_sign_out(pool: PgPool) {
+    let (app, cookie) = temporary_session(&pool).await;
+    seed(&pool, "first", topic("Original")).await;
+    seed(&pool, "second", topic("Second")).await;
+    for path in [
+        "/",
+        "/login",
+        "/settings",
+        "/settings/tokens",
+        "/settings/password",
+        "/entries/new",
+        "/entries/first",
+        "/entries/first/edit",
+    ] {
+        for method in ["GET", "HEAD"] {
+            let request = Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::COOKIE, &cookie);
+            let response = send(&app, request, String::new()).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER, "{method} {path}");
+            assert_eq!(location(&response), SETUP);
+        }
+    }
+    for (path, body) in [
+        ("/login", "username=seba&password=guess"),
+        (
+            "/entries/new",
+            "slug=third&entry_type=topic&title=Third&status=active",
+        ),
+        ("/entries/first/edit", "title=Changed&status=active"),
+        ("/entries/first/archive", ""),
+        ("/entries/first/unarchive", ""),
+        ("/entries/first/links", "to=second&kind=relates_to"),
+        ("/entries/first/links/remove", "to=second&kind=relates_to"),
+        ("/entries/first/revisions/1/restore", ""),
+        ("/settings/tokens", "name=test&read=on"),
+        ("/settings/tokens/test/revoke", ""),
+        (
+            "/settings/password",
+            "new_password=changed&confirm_password=changed",
+        ),
+    ] {
+        let response = submit(&app, path, &cookie, body.to_owned()).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    let counts: (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM entries WHERE archived_at IS NULL),
+         (SELECT count(*) FROM entry_revisions), (SELECT count(*) FROM entry_links),
+         (SELECT count(*) FROM api_tokens)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(counts, (2, 2, 0, 0));
+    let page = get(&app, SETUP, &cookie).await;
+    assert_eq!(page.status(), StatusCode::OK);
+    assert_eq!(page.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(page.headers()[header::CONTENT_SECURITY_POLICY], CSP);
+    let html = text(page).await;
+    assert!(html.contains("action=\"/logout\""));
+    assert!(html.contains("action=\"/password/setup\""));
+    assert!(!html.contains("current_password") && !html.contains("<script"));
+    let logout = submit(&app, "/logout", &cookie, String::new()).await;
+    assert_eq!(location(&logout), "/login");
+    assert_eq!(location(&get(&app, SETUP, &cookie).await), "/login");
+    assert_eq!(
+        location(&submit(&app, SETUP, &cookie, String::new()).await),
+        "/login"
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn setup_validates_and_retains_only_the_calling_session(pool: PgPool) {
+    let (app, cookie) = temporary_session(&pool).await;
+    let target = operator_id(&pool).await;
+    sqlx::query(
+        "INSERT INTO admin_sessions (admin_user_id, token_hash, expires_at)
+                 VALUES ($1, 'other', now() + interval '1 hour')",
+    )
+    .bind(target)
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (password, confirm, field) in [
+        ("too-short", "too-short", "new_password"),
+        ("long-enough-to-use", "different", "confirm_password"),
+    ] {
+        let form = format!("new_password={password}&confirm_password={confirm}");
+        let response = submit(&app, SETUP, &cookie, form).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            response.headers()[header::CACHE_CONTROL],
+            "private, no-store"
+        );
+        let html = text(response).await;
+        assert!(html.contains("class=\"field-error\""));
+        assert!(html.contains("aria-invalid=\"true\""));
+        assert!(html.contains("aria-describedby="));
+        assert!(html.contains(&format!("id=\"{field}-error\"")));
+        assert!(!html.contains(password));
+    }
+    let new = generate_temp_password();
+    let body = format!("new_password={new}&confirm_password={new}");
+    let saved = submit(&app, SETUP, &cookie, body.clone()).await;
+    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&saved), "/");
+    let detail = get_user(&pool, target).await.unwrap();
+    assert_eq!(detail.active_sessions, 1);
+    assert!(!detail.user.password_temporary);
+    assert_eq!(get(&app, "/", &cookie).await.status(), StatusCode::OK);
+    let page = get(&app, SETUP, &cookie).await;
+    assert_eq!(page.status(), StatusCode::SEE_OTHER);
+    assert_eq!(location(&page), "/");
+    assert_eq!(
+        submit(&app, SETUP, &cookie, body).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(location(&sign_in(&app, &new).await), "/");
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn stale_setup_cannot_overwrite_a_newer_temporary_password(pool: PgPool) {
+    let auth = Auth::new(pool.clone(), false).unwrap();
+    let (actor, hash) = common::admin_session(&pool).await;
+    let created = create_user(&pool, auth.passwords(), actor, &hash, "seba", Role::Member)
+        .await
+        .unwrap();
+    let app = app(&pool, "http://localhost:3000");
+    let response = sign_in(&app, created.temporary_password.expose()).await;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        cookie_pair(response.headers()).parse().unwrap(),
+    );
+    let target = created.user.id;
+    let next = reset_user_password(&pool, auth.passwords(), actor, &hash, target)
+        .await
+        .unwrap();
+    assert_eq!(
+        auth.set_initial_password(target, generate_temp_password(), &headers)
+            .await
+            .unwrap(),
+        PasswordChange::Refused
+    );
+    assert!(auth.session_user(&headers).await.unwrap().is_none());
+    assert_eq!(location(&sign_in(&app, next.expose()).await), SETUP);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn a_login_racing_disable_or_reset_leaves_no_live_session(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let target = operator_id(&pool).await;
+    let auth = Auth::new(pool.clone(), false).unwrap();
+    let (actor, hash) = common::admin_session(&pool).await;
+    let (login, reset) = tokio::join!(
+        sign_in(&app, PASSWORD),
+        reset_user_password(&pool, auth.passwords(), actor, &hash, target)
+    );
+    let temp = reset.unwrap();
+    assert!(matches!(
+        login.status(),
+        StatusCode::SEE_OTHER | StatusCode::UNPROCESSABLE_ENTITY
+    ));
+    assert_eq!(get_user(&pool, target).await.unwrap().active_sessions, 0);
+    let (login, disable) = tokio::join!(
+        sign_in_from(&app, IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2)), temp.expose()),
+        disable_user(&pool, actor, &hash, target)
+    );
+    disable.unwrap();
+    assert!(matches!(
+        login.status(),
+        StatusCode::SEE_OTHER | StatusCode::UNPROCESSABLE_ENTITY
+    ));
+    assert_eq!(get_user(&pool, target).await.unwrap().active_sessions, 0);
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn setup_limit_renders_the_password_page_with_retry_after(pool: PgPool) {
+    let (app, cookie) = temporary_session(&pool).await;
+    for _ in 0..20 {
+        let response = submit(&app, SETUP, &cookie, "new_password=mismatch".to_owned()).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let capped = submit(&app, SETUP, &cookie, String::new()).await;
+    let html = limited_page(capped).await;
+    assert!(html.contains("alert-danger"));
+    assert!(html.contains("action=\"/password/setup\""));
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn only_one_session_can_change_the_same_password(pool: PgPool) {
+    let app = local_app(&pool).await;
+    let first = session(&app).await;
+    let second = session(&app).await;
+    let id = operator_id(&pool).await;
+    let auth = Auth::new(pool.clone(), false).unwrap();
+    let other = Auth::new(pool.clone(), false).unwrap();
+    let (a, b) = tokio::join!(
+        auth.change_password(id, PASSWORD.into(), generate_temp_password(), &first, None),
+        other.change_password(id, PASSWORD.into(), generate_temp_password(), &second, None)
+    );
+    let (kept, revoked) = match (a.unwrap(), b.unwrap()) {
+        (PasswordChange::Changed, PasswordChange::Refused) => (&first, &second),
+        (PasswordChange::Refused, PasswordChange::Changed) => (&second, &first),
+        result => panic!("expected one password change, got {result:?}"),
+    };
+    assert!(auth.session_user(kept).await.unwrap().is_some());
+    assert!(auth.session_user(revoked).await.unwrap().is_none());
 }

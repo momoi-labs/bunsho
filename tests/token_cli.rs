@@ -92,3 +92,50 @@ async fn token_cli_rejects_invalid_arguments_and_missing_operator(pool: PgPool) 
         assert!(output.stdout.is_empty());
     }
 }
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn multiple_users_require_an_explicit_token_owner(pool: PgPool) {
+    sqlx::query("INSERT INTO admin_users (username, password_hash) VALUES ('seba', 'unused'), ('deia', 'unused')")
+        .execute(&pool).await.unwrap();
+    for args in [
+        &["create", "--name", "agent"][..],
+        &["list"],
+        &["revoke", "agent"],
+    ] {
+        let output = token(&pool, args);
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("--user <username>"));
+    }
+    let created = token(&pool, &["create", "--user", " Deia ", "--name", "agent"]);
+    assert!(created.status.success());
+    let raw = String::from_utf8(created.stdout).unwrap();
+    let owner = tokens::verify_token(&pool, raw.trim())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(owner.owner_username, "deia");
+    for username in ["seba", "deia"] {
+        let listed = token(&pool, &["list", "--user", username]);
+        assert!(listed.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&listed.stdout).contains("agent"),
+            username == "deia"
+        );
+    }
+    assert!(
+        !token(&pool, &["revoke", "agent", "--user", "seba"])
+            .status
+            .success()
+    );
+    assert!(
+        token(&pool, &["revoke", "agent", "--user", "deia"])
+            .status
+            .success()
+    );
+    assert!(
+        tokens::verify_token(&pool, raw.trim())
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

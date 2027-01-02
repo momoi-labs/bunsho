@@ -1,3 +1,5 @@
+mod common;
+
 use std::io::{Cursor, Read};
 use std::net::SocketAddr;
 
@@ -10,6 +12,7 @@ use axum::response::Response;
 use bunsho::server;
 use bunsho_core::operator;
 use bunsho_core::tokens::{Scope, create_token, revoke_token};
+use bunsho_core::users::{disable_user, enable_user};
 use http_body_util::BodyExt;
 use makami::axum::TrustedProxies;
 use serde_json::{Value, json};
@@ -210,10 +213,25 @@ async fn revocation_expiry_and_disabling_take_effect_immediately(pool: PgPool) {
     call(&app, &expired, Request::get(ENTRIES), Value::Null, 401).await;
     let enabled = token(&pool, "enabled", &[Scope::Read]).await;
     get(&app, &enabled, ENTRIES).await;
-    sqlx::query("UPDATE admin_users SET disabled_at = now()")
+    let owner = bunsho_core::tokens::resolve_cli_user_id(&pool, None)
+        .await
+        .unwrap();
+    let (admin, hash) = common::admin_session(&pool).await;
+    sqlx::query("UPDATE admin_users SET password_temporary = true WHERE id = $1")
+        .bind(owner)
         .execute(&pool)
         .await
         .unwrap();
+    call(&app, &enabled, Request::get(ENTRIES), Value::Null, 401).await;
+    sqlx::query("UPDATE admin_users SET password_temporary = false WHERE id = $1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    get(&app, &enabled, ENTRIES).await;
+    disable_user(&pool, admin, &hash, owner).await.unwrap();
+    call(&app, &enabled, Request::get(ENTRIES), Value::Null, 401).await;
+    enable_user(&pool, admin, &hash, owner).await.unwrap();
     call(&app, &enabled, Request::get(ENTRIES), Value::Null, 401).await;
 }
 
@@ -323,7 +341,7 @@ async fn revisions_and_restore_use_the_verified_actor(pool: PgPool) {
     assert_eq!(old, history[1]);
     assert_eq!(old["entry_id"], first["id"]);
     assert_eq!(old["change_note"], "initial");
-    assert_eq!(old["actor_label"], "token:agent");
+    assert_eq!(old["actor_label"], "token:seba/agent");
     let note = json!({"change_note":"undo", "actor":"operator:fake"});
     let restored = call(&app, &raw, Request::post(RESTORE), note, 200).await;
     assert_eq!(restored["revision_no"], 3);
@@ -346,7 +364,7 @@ async fn revisions_and_restore_use_the_verified_actor(pool: PgPool) {
     let history = get(&app, &raw, REVISIONS).await;
     assert_eq!(history[0]["change_note"], "");
     assert_eq!(history[1]["change_note"], "undo");
-    assert_eq!(history[1]["actor_label"], "token:agent");
+    assert_eq!(history[1]["actor_label"], "token:seba/agent");
     assert_eq!(history[3], old);
 }
 

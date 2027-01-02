@@ -1,12 +1,8 @@
 use topcoat::Result;
 use topcoat::context::Cx;
-use topcoat::router::href;
 use topcoat::view::{Child, View, component, view};
 
-use super::document;
-use super::entries::home;
-use super::login::logout;
-use super::settings::settings;
+use super::{document, home_href, logout_href, settings_href};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Nav {
@@ -208,6 +204,8 @@ pub(super) async fn confirm_dialog(
 
 #[component]
 async fn navigation(cx: &Cx, active: Nav, #[default] in_drawer: bool) -> Result<impl View> {
+    let home = home_href(cx);
+    let settings = settings_href(cx);
     let entries = active == Nav::Entries;
     let settings_active = active == Nav::Settings;
     Ok(view! {
@@ -217,7 +215,7 @@ async fn navigation(cx: &Cx, active: Nav, #[default] in_drawer: bool) -> Result<
                 <ul data-slot="navigation-list">
                     <li data-slot="navigation-item">
                         <a
-                            href=(href!(home))
+                            href=(home.as_str())
                             class="nav-item"
                             data-slot="navigation-link"
                             autofocus=(in_drawer)
@@ -234,7 +232,7 @@ async fn navigation(cx: &Cx, active: Nav, #[default] in_drawer: bool) -> Result<
                 <ul data-slot="navigation-list">
                     <li data-slot="navigation-item">
                         <a
-                            href=(href!(settings))
+                            href=(settings.as_str())
                             class="nav-item"
                             data-slot="navigation-link"
                             if settings_active { aria-current="page" }
@@ -262,6 +260,8 @@ pub(super) async fn console_shell(
         Nav::Entries => "Entries",
         Nav::Settings => "Settings",
     };
+    let home = home_href(cx);
+    let settings = settings_href(cx);
     let entries = active == Nav::Entries;
     let settings_active = active == Nav::Settings;
     let show_page = page_title != section;
@@ -323,15 +323,15 @@ pub(super) async fn console_shell(
                     <nav class="app-shell-breadcrumb" data-slot="breadcrumb" aria-label="Breadcrumb">
                         <ol class="breadcrumb" data-slot="breadcrumb-list">
                             <li data-slot="breadcrumb-item">
-                                <a href=(href!(home)) data-slot="breadcrumb-link">"Bunsho"</a>
+                                <a href=(home.as_str()) data-slot="breadcrumb-link">"Bunsho"</a>
                             </li>
                             <li class="sep" data-slot="breadcrumb-separator" aria-hidden="true">"/"</li>
                             if show_page {
                                 <li data-slot="breadcrumb-item">
                                     if entries {
-                                        <a href=(href!(home)) data-slot="breadcrumb-link">(section)</a>
+                                        <a href=(home.as_str()) data-slot="breadcrumb-link">(section)</a>
                                     } else {
-                                        <a href=(href!(settings)) data-slot="breadcrumb-link">(section)</a>
+                                        <a href=(settings.as_str()) data-slot="breadcrumb-link">(section)</a>
                                     }
                                 </li>
                                 <li class="sep" data-slot="breadcrumb-separator" aria-hidden="true">"/"</li>
@@ -365,12 +365,12 @@ pub(super) async fn console_shell(
                             <p class="app-shell-account-identity">
                                 "Signed in as " (username)
                             </p>
-                            <a href=(href!(settings)) class="btn btn-ghost btn-sm">
+                            <a href=(settings.as_str()) class="btn btn-ghost btn-sm">
                                 icon_settings()
                                 <span>"Settings"</span>
                             </a>
                             <hr class="separator">
-                            <form method="post" action=(href!(logout))>
+                            <form method="post" action=(logout_href(cx))>
                                 <button type="submit" class="btn btn-ghost btn-sm">
                                     icon_sign_out()
                                     <span>"Sign out"</span>
@@ -387,7 +387,7 @@ pub(super) async fn console_shell(
                 <ul class="bottom-nav-list">
                     <li data-slot="bottom-nav-item">
                         <a
-                            href=(href!(home))
+                            href=(home.as_str())
                             class="bottom-nav-link"
                             data-slot="bottom-nav-link"
                             if entries { aria-current="page" }
@@ -400,7 +400,7 @@ pub(super) async fn console_shell(
                     </li>
                     <li data-slot="bottom-nav-item">
                         <a
-                            href=(href!(settings))
+                            href=(settings.as_str())
                             class="bottom-nav-link"
                             data-slot="bottom-nav-link"
                             if settings_active { aria-current="page" }

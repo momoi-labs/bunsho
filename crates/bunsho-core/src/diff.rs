@@ -49,6 +49,20 @@ pub fn compare<'a>(before: &'a Fields, after: &'a Fields) -> Diff<'a> {
     }
 }
 
+pub fn format_tags(tags: &[String]) -> String {
+    tags.iter()
+        .map(|tag| {
+            let tag = tag.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            if tag.contains([',', '"']) || tag.trim() != tag {
+                format!("\"{}\"", tag.replace('"', "\"\""))
+            } else {
+                tag
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn lines(text: &str) -> Vec<&str> {
     text.split_inclusive('\n').take(MAX_LINES + 1).collect()
 }
@@ -140,6 +154,14 @@ mod tests {
         assert_eq!(
             diff_lines("last", "last\n"),
             [Removed("last"), Added("last\n")]
+        );
+    }
+
+    #[test]
+    fn tag_diff_quotes_commas_and_doubles_quotes() {
+        assert_eq!(
+            format_tags(&["a,b".into(), "c".into(), "a\"b".into()]),
+            r#""a,b", c, "a""b""#
         );
     }
 

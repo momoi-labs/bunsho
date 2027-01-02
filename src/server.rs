@@ -43,6 +43,7 @@ pub fn router(
     let auth = Auth::new(pool.clone(), public_url.is_secure())?;
     let limits = RouteLimits::new(vec![
         RouteRule::new(Method::POST, "/login", 20, Duration::from_mins(15)),
+        RouteRule::new(Method::POST, "/password/setup", 20, Duration::from_mins(15)),
         RouteRule::new(
             Method::POST,
             "/settings/password",
@@ -94,6 +95,7 @@ async fn limited_form_page(
 ) -> Response {
     let form = match (request.method(), request.uri().path()) {
         (&Method::POST, "/login") => Some((ui::LimitedForm::Login, "/login")),
+        (&Method::POST, "/password/setup") => Some((ui::LimitedForm::Setup, "/password/setup")),
         (&Method::POST, "/settings/tokens") => Some((ui::LimitedForm::Token, "/settings")),
         (&Method::POST, "/settings/password") => Some((ui::LimitedForm::Password, "/settings")),
         _ => None,

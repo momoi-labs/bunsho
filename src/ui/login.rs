@@ -8,17 +8,13 @@ use topcoat::router::response::response_headers;
 use topcoat::router::{StatusCode, header, href, page, route};
 use topcoat::view::{View, component, view};
 
-use super::entries::home;
 use super::shell::brand_lockup;
-use super::{LimitedForm, alert, auth, client_ip, document, rate_limited, wait};
+use super::{LimitedForm, alert, auth, client_ip, document, home_href, rate_limited, wait};
 use crate::auth::Login;
 
 #[page("/login")]
 pub(crate) async fn login_page(cx: &Cx) -> Result<impl View> {
     let limit = rate_limited(cx).filter(|limit| limit.form == LimitedForm::Login);
-    if limit.is_none() && auth(cx).operator(headers(cx)).await?.is_some() {
-        return Err(see_other(href!(home).resolve(cx)).into());
-    }
     let status = if limit.is_some() {
         StatusCode::TOO_MANY_REQUESTS
     } else {
@@ -45,9 +41,15 @@ pub(super) async fn login(cx: &Cx, Form(credentials): Form<Credentials>) -> Resu
         .login(&username, password, client_ip, headers(cx))
         .await?
     {
-        Login::Accepted(cookies) => {
+        Login::Accepted {
+            cookies,
+            must_change_password,
+        } => {
             response_headers(cx).extend(cookies);
-            return Err(see_other(href!(home).resolve(cx)).into());
+            if must_change_password {
+                return Err(see_other(href!(super::password_setup::setup).resolve(cx)).into());
+            }
+            return Err(see_other(home_href(cx)).into());
         }
         Login::Refused => (StatusCode::UNPROCESSABLE_ENTITY, Problem::Refused),
         Login::TryLater { seconds } => {
@@ -73,12 +75,13 @@ async fn login_help(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <ul class="layout-login-help stack-sm">
             <li>
-                <strong>"No operator yet?"</strong>
-                " Run on the server:" <code>"bunsho operator init <username>"</code>
+                <strong>"No admin yet?"</strong>
+                " Run " <code>"bunsho operator init <username>"</code> " on the server."
             </li>
             <li>
                 <strong>"Forgot your password?"</strong>
-                " Run on the server:" <code>"bunsho operator reset-password <username>"</code>
+                " Ask an admin for a temporary password. On the server, run "
+                <code>"bunsho operator reset-password <username>"</code>
             </li>
             <li>
                 <strong>"Locked out?"</strong>
@@ -112,7 +115,7 @@ async fn login_form(cx: &Cx, username: &str, problem: Option<Problem>) -> Result
                 brand_lockup()
                 <div class="stack-sm">
                     <h2 class="t-h1" id="login-context-heading">"Sign in to Bunsho"</h2>
-                    <p class="muted">"Use the operator account you created with the CLI."</p>
+                    <p class="muted">"Use your username and password."</p>
                 </div>
                 <div class="layout-login-context-help stack-sm">
                     <h3 class="t-h3">"Trouble signing in?"</h3>

@@ -9,6 +9,7 @@ pub mod export;
 pub mod operator;
 pub mod search;
 pub mod tokens;
+pub mod users;
 
 use sqlx::migrate::Migrator;
 

@@ -6,29 +6,38 @@ mod detail;
 mod editor;
 mod entries;
 mod login;
+mod password_setup;
 mod settings;
 mod shell;
 
+use std::ops::ControlFlow;
+
 use bunsho_core::entries::{EntryError, EntryType, Status};
+use bunsho_core::users::Role;
 use makami::axum::ClientIp;
-use makami::postgres::AdminUser;
 use sqlx::PgPool;
 use sqlx::types::chrono::{DateTime, Utc};
 use topcoat::Result;
 use topcoat::context::{Cx, context};
-use topcoat::router::content::Css;
-use topcoat::router::error::{not_found, see_other};
-use topcoat::router::request::{extensions, headers};
-use topcoat::router::{Router, href, path_param, route};
-use topcoat::view::{Child, View, component, view};
+use topcoat::router::content::{Css, Html};
+use topcoat::router::error::{forbidden, not_found, see_other};
+use topcoat::router::request::{extensions, headers, method};
+use topcoat::router::response::{IntoResponse, Response};
+use topcoat::router::{
+    Body, LayerFn, LayerFuture, Method, Next, Path, Router, RouterBuilder, StatusCode, href,
+    path_param, route,
+};
+use topcoat::view::{Child, View, ViewExt, component, view};
 
-use crate::auth::Auth;
+use crate::auth::{Auth, SessionUser};
+use shell::{Nav, console_shell};
 
 path_param!(pub(crate) slug);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LimitedForm {
     Login,
+    Setup,
     Token,
     Password,
 }
@@ -40,13 +49,20 @@ pub(crate) struct RateLimited {
 }
 
 pub(crate) fn router(auth: Auth, pool: PgPool) -> Router {
+    routes(auth, pool).build()
+}
+
+fn routes(auth: Auth, pool: PgPool) -> RouterBuilder {
     Router::builder()
         .with(auth)
         .with(pool)
+        .layer(LayerFn::new(Some("/"), authorize))
         .page(entries::home)
         .page(login::login_page)
         .page(login::login)
         .route(login::logout)
+        .page(password_setup::setup)
+        .page(password_setup::save)
         .page(editor::new_entry)
         .page(editor::create_entry)
         .page(editor::edit_entry)
@@ -64,7 +80,22 @@ pub(crate) fn router(auth: Auth, pool: PgPool) -> Router {
         .page(settings::change_password)
         .route(settings::password_fallback)
         .route(stylesheet)
-        .build()
+}
+
+fn home_href(cx: &Cx) -> String {
+    href!(entries::home).resolve(cx)
+}
+
+fn entry_href(cx: &Cx, slug_value: &str) -> String {
+    href!(detail::entry, slug: slug_value).resolve(cx)
+}
+
+fn settings_href(cx: &Cx) -> String {
+    href!(settings::settings).resolve(cx)
+}
+
+fn logout_href(cx: &Cx) -> String {
+    href!(login::logout).resolve(cx)
 }
 
 fn auth(cx: &Cx) -> &Auth {
@@ -79,11 +110,79 @@ fn client_ip(cx: &Cx) -> Option<std::net::IpAddr> {
     extensions(cx).get::<ClientIp>().and_then(|ip| ip.0)
 }
 
-async fn operator(cx: &Cx) -> Result<AdminUser> {
-    match auth(cx).operator(headers(cx)).await? {
-        Some(operator) => Ok(operator),
-        None => Err(see_other(href!(login::login_page).resolve(cx)).into()),
+fn authorize<'a>(cx: &'a Cx, body: Body, next: Next<'a>) -> LayerFuture<'a> {
+    Box::pin(async move {
+        let path = route(cx).path();
+        let user = match path.as_str() {
+            "/app.css" | "/logout" => return next.run(cx, body).await,
+            "/login" => {
+                if let Some(user) = auth(cx).session_user(headers(cx)).await? {
+                    if user.must_change_password {
+                        return Err(setup_required(cx));
+                    }
+                    if matches!(*method(cx), Method::GET | Method::HEAD)
+                        && rate_limited(cx).is_none()
+                    {
+                        return Err(see_other(home_href(cx)).into());
+                    }
+                }
+                return next.run(cx, body).await;
+            }
+            "/password/setup" => password_setup::setup_user(cx).await?,
+            _ if path.starts_with(Path::new("/admin")) => match require_admin(cx).await? {
+                ControlFlow::Continue(user) => user,
+                ControlFlow::Break(response) => return Ok(response),
+            },
+            _ => current_user(cx).await?,
+        };
+        next.run(&cx.with(user), body).await
+    })
+}
+
+fn signed_in_user(cx: &Cx) -> &SessionUser {
+    context(cx)
+}
+
+async fn session(cx: &Cx) -> Result<SessionUser> {
+    auth(cx)
+        .session_user(headers(cx))
+        .await?
+        .ok_or_else(|| see_other(href!(login::login_page).resolve(cx)).into())
+}
+
+fn setup_required(cx: &Cx) -> topcoat::Error {
+    if matches!(*method(cx), Method::GET | Method::HEAD) {
+        see_other(href!(password_setup::setup).resolve(cx)).into()
+    } else {
+        forbidden().into()
     }
+}
+
+async fn current_user(cx: &Cx) -> Result<SessionUser> {
+    let user = session(cx).await?;
+    if user.must_change_password {
+        return Err(setup_required(cx));
+    }
+    Ok(user)
+}
+
+async fn require_admin(cx: &Cx) -> Result<ControlFlow<Response, SessionUser>> {
+    let user = current_user(cx).await?;
+    if user.role == Role::Admin {
+        return Ok(ControlFlow::Continue(user));
+    }
+    let page = view! {
+        console_shell(username: &user.username, active: Nav::Settings, page_title: "Admin",
+            <div class="card" data-slot="card">
+                alert(tone: "info", title: "Only admins can open this page",
+                    detail: Some("Ask an admin if you need access.".to_owned()), in_card: true)
+            </div>
+        )
+    };
+    let html = page.single().await?.render(cx);
+    Ok(ControlFlow::Break(
+        (StatusCode::FORBIDDEN, Html(html)).into_response(cx)?,
+    ))
 }
 
 fn missing(error: EntryError) -> topcoat::Error {
@@ -280,4 +379,83 @@ async fn stylesheet(cx: &Cx) -> Result<Css<&'static str>> {
         "\n",
         include_str!("../../assets/app.css"),
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use makami::token::{hash_token, new_token};
+    use topcoat::router::request::Request;
+    use topcoat::router::{Body, header, to_bytes};
+
+    #[route(GET "/admin/probe")]
+    async fn probe(cx: &Cx) -> Result<String> {
+        Ok(signed_in_user(cx).username.clone())
+    }
+
+    #[route(POST "/admin/probe")]
+    async fn mutate(cx: &Cx) -> Result<String> {
+        Ok(signed_in_user(cx).username.clone())
+    }
+
+    #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+    async fn admin_gate_checks_the_live_role_before_serving_any_handler(pool: PgPool) {
+        let router = routes(Auth::new(pool.clone(), false).unwrap(), pool.clone())
+            .route(probe)
+            .route(mutate)
+            .build();
+        let token = new_token();
+        let cookie = format!("bunsho_session={token}");
+        let request = |method: Method, cookie: &str| {
+            Request::builder()
+                .method(method)
+                .uri("/admin/probe")
+                .header(header::COOKIE, cookie)
+                .body(Body::empty())
+                .unwrap()
+        };
+        let anonymous = router.handle(request(Method::GET, "")).await;
+        assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+        assert_eq!(anonymous.headers()[header::LOCATION], "/login");
+        sqlx::query(
+            "WITH actor AS (
+                INSERT INTO admin_users (username, password_hash, role)
+                VALUES ('seba', 'unused', 'admin') RETURNING id
+             )
+             INSERT INTO admin_sessions (admin_user_id, token_hash, expires_at)
+             SELECT id, $1, now() + interval '1 hour' FROM actor",
+        )
+        .bind(hash_token(&token).as_slice())
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            router.handle(request(Method::GET, &cookie)).await.status(),
+            StatusCode::OK
+        );
+        sqlx::query("UPDATE admin_users SET role = 'member'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for method in [Method::GET, Method::POST] {
+            let response = router.handle(request(method, &cookie)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            let bytes = to_bytes(response.into_body(), 100_000).await.unwrap();
+            let html = std::str::from_utf8(&bytes).unwrap();
+            assert!(html.contains("app-shell"));
+            assert!(html.contains("alert-info"));
+            assert!(!html.contains("alert-danger"));
+        }
+        sqlx::query("UPDATE admin_users SET password_temporary = true")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let setup = router.handle(request(Method::GET, &cookie)).await;
+        assert_eq!(setup.status(), StatusCode::SEE_OTHER);
+        assert_eq!(setup.headers()[header::LOCATION], "/password/setup");
+        assert_eq!(
+            router.handle(request(Method::POST, &cookie)).await.status(),
+            StatusCode::FORBIDDEN
+        );
+    }
 }

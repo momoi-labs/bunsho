@@ -224,7 +224,10 @@ async fn upsert(
         &slug,
         input.entry_type,
         &input.fields,
-        Actor::Token(&token.name),
+        Actor::Token {
+            owner: &token.owner_username,
+            name: &token.name,
+        },
         &input.change_note,
     )
     .await?;
@@ -300,8 +303,17 @@ async fn restore(
             .0
             .change_note
     };
-    let entry =
-        entries::restore_revision(&pool, &slug, number, Actor::Token(&token.name), &note).await?;
+    let entry = entries::restore_revision(
+        &pool,
+        &slug,
+        number,
+        Actor::Token {
+            owner: &token.owner_username,
+            name: &token.name,
+        },
+        &note,
+    )
+    .await?;
     Ok(Json(entry))
 }
 

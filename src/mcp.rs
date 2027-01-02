@@ -581,7 +581,10 @@ impl Bunsho {
             &input.slug,
             input.entry_type.into(),
             &fields,
-            Actor::Token(&token.name),
+            Actor::Token {
+                owner: &token.owner_username,
+                name: &token.name,
+            },
             &input.change_note,
         )
         .await?;

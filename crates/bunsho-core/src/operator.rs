@@ -1,5 +1,4 @@
-//! The operator: the one person who signs in to this Bunsho.
-
+use crate::users::lock_privileged;
 use makami::password::{
     PasswordError, PasswordPolicy, PasswordPool, ValidationError, normalize_username,
 };
@@ -19,12 +18,15 @@ pub enum InitError {
 
 /// Check that no operator exists yet and normalize `username` before prompting for a password.
 pub async fn check_can_init(pool: &PgPool, username: &str) -> Result<String, InitError> {
-    if let Some(existing) = sqlx::query_scalar("SELECT username FROM admin_users")
-        .fetch_optional(pool)
-        .await?
+    let mut tx = lock_privileged(pool).await?;
+    if let Some(existing) =
+        sqlx::query_scalar("SELECT username FROM admin_users ORDER BY id LIMIT 1")
+            .fetch_optional(&mut *tx)
+            .await?
     {
         return Err(InitError::AlreadyInitialized(existing));
     }
+    tx.commit().await?;
     Ok(normalize_username(username)?)
 }
 
@@ -32,21 +34,24 @@ pub async fn check_can_init(pool: &PgPool, username: &str) -> Result<String, Ini
 ///
 /// Returns the username as stored: trimmed and in lowercase.
 pub async fn init(pool: &PgPool, username: &str, password: &str) -> Result<String, InitError> {
-    let username = check_can_init(pool, username).await?;
+    let username = normalize_username(username)?;
     PasswordPolicy::default().validate(password)?;
     let hash = PasswordPool::new(1).hash(password.to_owned()).await?;
+    let mut tx = lock_privileged(pool).await?;
     let result = sqlx::query(
-        "INSERT INTO admin_users (username, password_hash) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        "INSERT INTO admin_users (username, password_hash, role)
+         SELECT $1, $2, 'admin' WHERE NOT EXISTS (SELECT 1 FROM admin_users)",
     )
     .bind(&username)
     .bind(hash)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
     if result.rows_affected() == 0 {
-        let existing = sqlx::query_scalar("SELECT username FROM admin_users")
-            .fetch_one(pool)
+        let existing = sqlx::query_scalar("SELECT username FROM admin_users ORDER BY id LIMIT 1")
+            .fetch_one(&mut *tx)
             .await?;
         return Err(InitError::AlreadyInitialized(existing));
     }
+    tx.commit().await?;
     Ok(username)
 }

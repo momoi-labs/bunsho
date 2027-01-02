@@ -1,3 +1,4 @@
+use bunsho_core::diff::format_tags;
 use bunsho_core::entries::{
     Actor, Entry, EntryError, EntryType, Fields, MAX_SLUG_LEN, Status,
     create_entry as store_new_entry, get_entry, upsert_entry, validate_slug,
@@ -10,11 +11,11 @@ use topcoat::router::error::see_other;
 use topcoat::router::{StatusCode, href, page};
 use topcoat::view::{View, component, view};
 
-use super::detail::entry;
 use super::shell::{Nav, console_shell};
 use super::{
-    ENTRY_TYPES, STATUSES, alert, entry_error_message, missing, operator, parse_status, parse_type,
-    pool, slug, status_label, status_value, type_label, type_value,
+    ENTRY_TYPES, STATUSES, alert, entry_error_message, entry_href, home_href, missing,
+    parse_status, parse_type, pool, signed_in_user, slug, status_label, status_value, type_label,
+    type_value,
 };
 
 #[derive(Deserialize, Default, Clone)]
@@ -127,20 +128,6 @@ impl EntryForm {
     }
 }
 
-fn format_tags(tags: &[String]) -> String {
-    tags.iter()
-        .map(|tag| {
-            let tag = tag.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            if tag.contains([',', '"']) || tag.trim() != tag {
-                format!("\"{}\"", tag.replace('"', "\"\""))
-            } else {
-                tag
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
-}
-
 fn parse_tags(input: &str) -> Option<Vec<String>> {
     let input = input.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let mut tags = Vec::new();
@@ -226,14 +213,14 @@ fn slug_message(slug: &str) -> String {
 
 #[page("/entries/new")]
 pub(super) async fn new_entry(cx: &Cx) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let form = EntryForm {
         entry_type: "topic".to_owned(),
         status: "spark".to_owned(),
         ..EntryForm::default()
     };
     Ok(view! {
-        console_shell(username: &operator.username, active: Nav::Entries, page_title: "New entry",
+        console_shell(username: &user.username, active: Nav::Entries, page_title: "New entry",
             editor(form: form, heading: "New entry", editing: false, errors: FormErrors::default())
         )
     })
@@ -241,12 +228,12 @@ pub(super) async fn new_entry(cx: &Cx) -> Result<impl View> {
 
 #[page(POST "/entries/new")]
 pub(super) async fn create_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result<impl View> {
-    let operator = operator(cx).await?;
-    match store_form(cx, &operator.username, &form).await {
-        Ok(saved) => Err(see_other(href!(entry, slug: saved.slug.as_str()).resolve(cx)).into()),
+    let user = signed_in_user(cx);
+    match store_form(cx, &user.username, &form).await {
+        Ok(saved) => Err(see_other(entry_href(cx, &saved.slug)).into()),
         Err(errors) => Ok(view! {
             (StatusCode::UNPROCESSABLE_ENTITY)
-            console_shell(username: &operator.username, active: Nav::Entries, page_title: "New entry",
+            console_shell(username: &user.username, active: Nav::Entries, page_title: "New entry",
                 editor(form: form, heading: "New entry", editing: false, errors: errors)
             )
         }),
@@ -266,7 +253,7 @@ async fn store_form(
         form.slug(),
         entry_type,
         &form.fields()?,
-        Actor::Operator(username),
+        Actor::User(username),
         &form.change_note,
     )
     .await
@@ -293,12 +280,12 @@ fn rejected(error: &EntryError) -> FormErrors {
 
 #[page("/entries/{slug}/edit")]
 pub(super) async fn edit_entry(cx: &Cx) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let current = get_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     let title = format!("Edit {}", current.fields.title);
     let form = EntryForm::from_entry(&current);
     Ok(view! {
-        console_shell(username: &operator.username, active: Nav::Entries, page_title: &title,
+        console_shell(username: &user.username, active: Nav::Entries, page_title: &title,
             if current.archived_at.is_some() {
                 archived_guard(slug: &current.slug, heading: &title)
             } else {
@@ -310,22 +297,22 @@ pub(super) async fn edit_entry(cx: &Cx) -> Result<impl View> {
 
 #[page(POST "/entries/{slug}/edit")]
 pub(super) async fn update_entry(cx: &Cx, Form(form): Form<EntryForm>) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let current = get_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     let form = form.pinned_to(&current);
     let archived = current.archived_at.is_some();
     let result = if archived {
         Err(rejected(&EntryError::ArchivedConflict))
     } else {
-        store_change(cx, &operator.username, &current, &form).await
+        store_change(cx, &user.username, &current, &form).await
     };
     match result {
-        Ok(saved) => Err(see_other(href!(entry, slug: saved.slug.as_str()).resolve(cx)).into()),
+        Ok(saved) => Err(see_other(entry_href(cx, &saved.slug)).into()),
         Err(errors) => {
             let title = format!("Edit {}", current.fields.title);
             Ok(view! {
                 (StatusCode::UNPROCESSABLE_ENTITY)
-                console_shell(username: &operator.username, active: Nav::Entries, page_title: &title,
+                console_shell(username: &user.username, active: Nav::Entries, page_title: &title,
                     if archived {
                         archived_guard(slug: &current.slug, heading: &title)
                     } else {
@@ -349,7 +336,7 @@ async fn store_change(
         &current.slug,
         current.entry_type,
         &form.fields_keeping(current)?,
-        Actor::Operator(username),
+        Actor::User(username),
         &form.change_note,
     )
     .await
@@ -358,7 +345,7 @@ async fn store_change(
 
 #[component]
 async fn archived_guard(cx: &Cx, slug: &str, heading: &str) -> Result<impl View> {
-    let back = href!(entry, slug: slug).resolve(cx).to_string();
+    let back = entry_href(cx, slug);
     let unarchive = format!("{back}#archive-heading");
     Ok(view! {
         <div class="page-header" data-slot="page-header">
@@ -426,11 +413,9 @@ async fn editor(
         href!(create_entry).resolve(cx).to_string()
     };
     let cancel = if editing {
-        href!(entry, slug: form.slug.as_str())
-            .resolve(cx)
-            .to_string()
+        entry_href(cx, &form.slug)
     } else {
-        href!(super::entries::home).resolve(cx).to_string()
+        home_href(cx)
     };
     Ok(view! {
         <div class="page-header" data-slot="page-header">
