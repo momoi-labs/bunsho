@@ -11,8 +11,8 @@ use super::detail::entry;
 use super::editor::new_entry;
 use super::shell::{Nav, console_shell};
 use super::{
-    ENTRY_TYPES, STATUSES, archived_badge, missing, operator, parse_status, parse_type, pool, slug,
-    status_badge, status_label, status_value, timestamp, type_badge, type_label, type_value,
+    ENTRY_TYPES, STATUSES, archived_badge, missing, parse_status, parse_type, pool, signed_in_user,
+    slug, status_badge, status_label, status_value, timestamp, type_badge, type_label, type_value,
 };
 
 const PAGE_SIZE: u32 = 25;
@@ -61,7 +61,7 @@ fn text(value: Option<&String>) -> String {
 
 #[page("/")]
 pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let pool = pool(cx);
     let query = query_params::<ListQuery>(cx).ok();
     let q = text(query.and_then(|q| q.q.as_ref()));
@@ -179,7 +179,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
         )
     };
     Ok(view! {
-        console_shell(username: &operator.username, active: Nav::Entries, page_title: "Entries", title: Some(&title),
+        console_shell(username: &user.username, active: Nav::Entries, page_title: "Entries", title: Some(&title),
             <div class="between" data-slot="page-header-row">
                 <div class="page-header" data-slot="page-header">
                     <h1 class="t-h1" data-slot="page-header-title">"Entries"</h1>

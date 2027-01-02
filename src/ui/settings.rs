@@ -16,7 +16,9 @@ use topcoat::router::{StatusCode, header, href, page, path_param, query_params, 
 use topcoat::view::{View, component, view};
 
 use super::shell::{Nav, confirm_dialog, console_shell, icon_ban};
-use super::{LimitedForm, alert, auth, client_ip, operator, pool, rate_limited, timestamp, wait};
+use super::{
+    LimitedForm, alert, auth, client_ip, pool, rate_limited, signed_in_user, timestamp, wait,
+};
 use crate::auth::PasswordChange;
 
 path_param!(token_id);
@@ -81,7 +83,7 @@ fn password_limited(seconds: u64) -> Notice {
 
 #[page("/settings")]
 pub(crate) async fn settings(cx: &Cx) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let updated = query_params::<SettingsQuery>(cx)
         .ok()
         .is_some_and(|q| q.password.as_deref() == Some("updated"));
@@ -107,10 +109,10 @@ pub(crate) async fn settings(cx: &Cx) -> Result<impl View> {
             });
         }
     }
-    let tokens = list_tokens_for(pool(cx), operator.id).await?;
+    let tokens = list_tokens_for(pool(cx), user.id).await?;
     Ok(view! {
         (status)
-        console_shell(username: &operator.username, active: Nav::Settings, page_title: "Settings",
+        console_shell(username: &user.username, active: Nav::Settings, page_title: "Settings",
             settings_view(
                 tokens: tokens,
                 token_notice: token_notice,
@@ -388,13 +390,6 @@ async fn token_form(cx: &Cx, draft: TokenDraft) -> Result<impl View> {
 #[component]
 async fn password_form(cx: &Cx, errors: PasswordErrors) -> Result<impl View> {
     let current_invalid = errors.current.is_some();
-    let new_invalid = errors.new.is_some();
-    let confirm_invalid = errors.confirm.is_some();
-    let new_described = if new_invalid {
-        "new_password-hint new_password-error"
-    } else {
-        "new_password-hint"
-    };
     Ok(view! {
         <form class="form settings-card-form" method="post" action=(href!(change_password)) aria-labelledby="password-heading">
             <div class="form-body">
@@ -419,42 +414,7 @@ async fn password_form(cx: &Cx, errors: PasswordErrors) -> Result<impl View> {
                 </div>
                 <hr class="separator">
                 <div class="settings-fields">
-                    <div class="field">
-                        <label for="new_password">"New password"</label>
-                        <input
-                            id="new_password"
-                            name="new_password"
-                            class="input"
-                            type="password"
-                            autocomplete="new-password"
-                            required=(true)
-                            minlength="12"
-                            aria-describedby=(new_described)
-                            autofocus=(new_invalid)
-                            if new_invalid { aria-invalid="true" }
-                        >
-                        if let Some(message) = errors.new {
-                            <p class="field-error" id="new_password-error">(message)</p>
-                        }
-                        <p class="field-hint" id="new_password-hint">"At least 12 characters."</p>
-                    </div>
-                    <div class="field">
-                        <label for="confirm_password">"Confirm new password"</label>
-                        <input
-                            id="confirm_password"
-                            name="confirm_password"
-                            class="input"
-                            type="password"
-                            autocomplete="new-password"
-                            required=(true)
-                            autofocus=(confirm_invalid)
-                            if confirm_invalid { aria-invalid="true" }
-                            if confirm_invalid { aria-describedby="confirm_password-error" }
-                        >
-                        if let Some(message) = errors.confirm {
-                            <p class="field-error" id="confirm_password-error">(message)</p>
-                        }
-                    </div>
+                    new_password_fields(new_error: errors.new, confirm_error: errors.confirm)
                 </div>
             </div>
             <div class="form-actions">
@@ -463,6 +423,61 @@ async fn password_form(cx: &Cx, errors: PasswordErrors) -> Result<impl View> {
                 </div>
             </div>
         </form>
+    })
+}
+
+#[component]
+pub(super) async fn new_password_fields(
+    cx: &Cx,
+    new_error: Option<String>,
+    confirm_error: Option<&str>,
+    #[default] focus: bool,
+) -> Result<impl View> {
+    let _ = cx;
+    let new_invalid = new_error.is_some();
+    let confirm_invalid = confirm_error.is_some();
+    let new_described = if new_invalid {
+        "new_password-hint new_password-error"
+    } else {
+        "new_password-hint"
+    };
+    Ok(view! {
+        <div class="field">
+            <label for="new_password">"New password"</label>
+            <input
+                id="new_password"
+                name="new_password"
+                class="input"
+                type="password"
+                autocomplete="new-password"
+                required=(true)
+                minlength="12"
+                aria-describedby=(new_described)
+                autofocus=(new_invalid || (focus && !confirm_invalid))
+                if new_invalid { aria-invalid="true" }
+            >
+            if let Some(message) = new_error {
+                <p class="field-error" id="new_password-error">(message)</p>
+            }
+            <p class="field-hint" id="new_password-hint">"At least 12 characters."</p>
+        </div>
+        <div class="field">
+            <label for="confirm_password">"Confirm new password"</label>
+            <input
+                id="confirm_password"
+                name="confirm_password"
+                class="input"
+                type="password"
+                autocomplete="new-password"
+                required=(true)
+                autofocus=(confirm_invalid)
+                if confirm_invalid { aria-invalid="true" }
+                if confirm_invalid { aria-describedby="confirm_password-error" }
+            >
+            if let Some(message) = confirm_error {
+                <p class="field-error" id="confirm_password-error">(message)</p>
+            }
+        </div>
     })
 }
 
@@ -478,7 +493,7 @@ pub(super) struct TokenForm {
 
 #[page(POST "/settings/tokens")]
 pub(super) async fn create_token(cx: &Cx, Form(form): Form<TokenForm>) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let mut scopes = Vec::new();
     if form.read.is_some() {
         scopes.push(Scope::Read);
@@ -502,7 +517,7 @@ pub(super) async fn create_token(cx: &Cx, Form(form): Form<TokenForm>) -> Result
     };
     let outcome = match expires {
         Err(_) => Err(TokenError::InvalidExpiry),
-        Ok(expires) => create_token_for(pool(cx), operator.id, &name, &scopes, expires).await,
+        Ok(expires) => create_token_for(pool(cx), user.id, &name, &scopes, expires).await,
     };
     let (status, secret, notice, draft) = match outcome {
         Ok(created) => (
@@ -543,10 +558,10 @@ pub(super) async fn create_token(cx: &Cx, Form(form): Form<TokenForm>) -> Result
             )
         }
     };
-    let tokens = list_tokens_for(pool(cx), operator.id).await?;
+    let tokens = list_tokens_for(pool(cx), user.id).await?;
     Ok(view! {
         (status)
-        console_shell(username: &operator.username, active: Nav::Settings, page_title: "Settings",
+        console_shell(username: &user.username, active: Nav::Settings, page_title: "Settings",
             settings_view(tokens: tokens, secret: secret, token_notice: notice, draft: draft)
         )
     })
@@ -564,8 +579,8 @@ pub(super) async fn password_fallback(cx: &Cx) -> Result<SeeOther> {
 
 #[route(POST "/settings/tokens/{token_id}/revoke")]
 pub(super) async fn revoke_token(cx: &Cx) -> Result<SeeOther> {
-    let operator = operator(cx).await?;
-    match revoke_token_for(pool(cx), operator.id, token_id(cx)).await {
+    let user = signed_in_user(cx);
+    match revoke_token_for(pool(cx), user.id, token_id(cx)).await {
         Ok(()) | Err(TokenError::NotFound) => Ok(see_other(href!(settings).resolve(cx))),
         Err(other) => Err(other.into()),
     }
@@ -583,7 +598,7 @@ pub(super) struct PasswordForm {
 
 #[page(POST "/settings/password")]
 pub(super) async fn change_password(cx: &Cx, Form(form): Form<PasswordForm>) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let refused = |errors| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -603,7 +618,7 @@ pub(super) async fn change_password(cx: &Cx, Form(form): Form<PasswordForm>) -> 
     } else {
         match auth(cx)
             .change_password(
-                operator.id,
+                user.id,
                 form.current_password,
                 form.new_password,
                 headers(cx),
@@ -649,10 +664,10 @@ pub(super) async fn change_password(cx: &Cx, Form(form): Form<PasswordForm>) -> 
             Err(other) => return Err(other.into()),
         }
     };
-    let tokens = list_tokens_for(pool(cx), operator.id).await?;
+    let tokens = list_tokens_for(pool(cx), user.id).await?;
     Ok(view! {
         (status)
-        console_shell(username: &operator.username, active: Nav::Settings, page_title: "Settings",
+        console_shell(username: &user.username, active: Nav::Settings, page_title: "Settings",
             settings_view(
                 tokens: tokens,
                 password_notice: Some(notice),

@@ -1,12 +1,14 @@
 # Bunsho Domain Glossary
 
-Bunsho (文書, "document") is a self-hosted knowledge base that one operator and
-their agents share. These terms mean the same thing in code, tests, docs and
-ADRs.
+Bunsho (文書, "document") is a self-hosted knowledge base that users share
+with their agents.
 
-- **Operator**: the person who owns this Bunsho and signs in with a password.
-  There is one. Stored in makami's `admin_users`.
-  _Avoid_: admin, user, account.
+- A **User** signs in with a password. Bunsho stores each user in
+  `admin_users` with one of two roles.
+- A **Member** can read and edit shared entries and manage their own
+  password and API tokens.
+- An **Admin** has all Member permissions and can also manage users and
+  revoke any user's API tokens.
 - **Entry**: one piece of knowledge, found by its slug. Every entry is exactly
   one of the four types below.
   _Avoid_: document, note, page, article.
@@ -19,6 +21,6 @@ ADRs.
 - **Revision**: an immutable snapshot of an entry, numbered from 1.
   _Avoid_: version, history item.
 - **Link**: a directed, typed relation from one entry to another.
-- **API token**: the credential an agent presents instead of the operator's
+- **API token**: the credential an agent presents instead of a user's
   password. Only its hash is stored.
   _Avoid_: API key.

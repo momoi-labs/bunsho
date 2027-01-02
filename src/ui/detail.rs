@@ -19,7 +19,7 @@ use super::shell::{
     icon_unlink,
 };
 use super::{
-    alert, archived_badge, entry_error_message, missing, operator, pool, slug, status_badge,
+    alert, archived_badge, entry_error_message, missing, pool, signed_in_user, slug, status_badge,
     status_label, status_tone, timestamp, type_badge,
 };
 
@@ -103,11 +103,11 @@ fn history_href(cx: &Cx, slug: &str) -> String {
 
 #[page("/entries/{slug}")]
 pub(crate) async fn entry(cx: &Cx) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let current = get_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     let tab = requested_tab(cx);
     Ok(view! {
-        entry_page(username: &operator.username, current: current, tab: tab)
+        entry_page(username: &user.username, current: current, tab: tab)
     })
 }
 
@@ -939,14 +939,14 @@ pub(super) async fn remove_link(cx: &Cx, Form(form): Form<LinkForm>) -> Result<i
 }
 
 async fn link_page(cx: &Cx, form: LinkForm, add: bool) -> Result<impl View + use<'_>> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     match change_link(cx, form, add).await? {
         None => Err(see_other(href!(entry, slug: slug(cx)).resolve(cx)).into()),
         Some(problem) => {
             let current = get_entry(pool(cx), slug(cx)).await.map_err(missing)?;
             Ok(view! {
                 (StatusCode::UNPROCESSABLE_ENTITY)
-                entry_page(username: &operator.username, current: current, tab: Tab::Content(Some(problem)))
+                entry_page(username: &user.username, current: current, tab: Tab::Content(Some(problem)))
             })
         }
     }
@@ -954,14 +954,12 @@ async fn link_page(cx: &Cx, form: LinkForm, add: bool) -> Result<impl View + use
 
 #[route(POST "/entries/{slug}/archive")]
 pub(super) async fn archive(cx: &Cx) -> Result<SeeOther> {
-    let _ = operator(cx).await?;
     archive_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     Ok(see_other(href!(entry, slug: slug(cx)).resolve(cx)))
 }
 
 #[route(POST "/entries/{slug}/unarchive")]
 pub(super) async fn unarchive(cx: &Cx) -> Result<SeeOther> {
-    let _ = operator(cx).await?;
     unarchive_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     Ok(see_other(href!(entry, slug: slug(cx)).resolve(cx)))
 }
@@ -974,7 +972,7 @@ pub(super) struct RestoreForm {
 
 #[page(POST "/entries/{slug}/revisions/{rev}/restore")]
 pub(super) async fn restore(cx: &Cx, Form(form): Form<RestoreForm>) -> Result<impl View> {
-    let operator = operator(cx).await?;
+    let user = signed_in_user(cx);
     let number = *rev(cx)?;
     let current = get_entry(pool(cx), slug(cx)).await.map_err(missing)?;
     let problem = if current.archived_at.is_some() {
@@ -984,7 +982,7 @@ pub(super) async fn restore(cx: &Cx, Form(form): Form<RestoreForm>) -> Result<im
             pool(cx),
             slug(cx),
             number,
-            Actor::Operator(&operator.username),
+            Actor::User(&user.username),
             &form.change_note,
         )
         .await
@@ -1005,7 +1003,7 @@ pub(super) async fn restore(cx: &Cx, Form(form): Form<RestoreForm>) -> Result<im
         Some(message) => Ok(view! {
             (StatusCode::UNPROCESSABLE_ENTITY)
             entry_page(
-                username: &operator.username,
+                username: &user.username,
                 current: current,
                 tab: Tab::History(HistoryQuery { action: Action::Browse, picked: Vec::new() }),
                 alert(tone: "danger", title: "The revision was not restored", detail: Some(message))

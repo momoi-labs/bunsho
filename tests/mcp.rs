@@ -1,3 +1,5 @@
+mod common;
+
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -6,6 +8,7 @@ use bunsho::server;
 use bunsho_core::entries;
 use bunsho_core::operator;
 use bunsho_core::tokens::{Scope, create_token, revoke_token};
+use bunsho_core::users::{disable_user, enable_user};
 use makami::axum::TrustedProxies;
 use reqwest::{Client, RequestBuilder, Response};
 use rmcp::model::{CallToolRequestParams, ProtocolVersion};
@@ -368,10 +371,25 @@ async fn every_request_rechecks_the_token_and_owner(pool: PgPool) {
         .await
         .unwrap();
     app.send(app.post(&active).json(&list), 200).await;
-    sqlx::query("UPDATE admin_users SET disabled_at = now()")
+    let owner = bunsho_core::tokens::resolve_cli_user_id(&pool, None)
+        .await
+        .unwrap();
+    let (admin, hash) = common::admin_session(&pool).await;
+    sqlx::query("UPDATE admin_users SET password_temporary = true WHERE id = $1")
+        .bind(owner)
         .execute(&pool)
         .await
         .unwrap();
+    app.send(app.post(&active).json(&list), 401).await;
+    sqlx::query("UPDATE admin_users SET password_temporary = false WHERE id = $1")
+        .bind(owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    app.send(app.post(&active).json(&list), 200).await;
+    disable_user(&pool, admin, &hash, owner).await.unwrap();
+    app.send(app.post(&active).json(&list), 401).await;
+    enable_user(&pool, admin, &hash, owner).await.unwrap();
     app.send(app.post(&active).json(&list), 401).await;
 }
 
@@ -655,7 +673,7 @@ async fn replacing_an_entry_keeps_immutable_revisions_separate_from_live_links(p
             assert_eq!(&historical[key], value, "{key}");
         }
         assert_eq!(historical["revision_no"], number);
-        assert_eq!(historical["actor_label"], "token:agent");
+        assert_eq!(historical["actor_label"], "token:seba/agent");
         assert!(historical["created_at"].is_string());
         for key in ["updated_at", "links", "id", "entry_id"] {
             assert!(historical.get(key).is_none());

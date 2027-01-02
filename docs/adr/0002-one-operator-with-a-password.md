@@ -1,8 +1,8 @@
 ---
-status: accepted
+status: superseded
 date: 2026-12-31
 supersedes: []
-superseded_by: null
+superseded_by: 0004
 tags: [security, authentication]
 ---
 

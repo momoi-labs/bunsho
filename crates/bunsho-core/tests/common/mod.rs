@@ -20,7 +20,10 @@ pub async fn topic(pool: &PgPool, slug: &str, fields: &Fields) -> Entry {
         slug,
         EntryType::Topic,
         fields,
-        Actor::Token("writer"),
+        Actor::Token {
+            owner: "seba",
+            name: "writer",
+        },
         "save",
     )
     .await

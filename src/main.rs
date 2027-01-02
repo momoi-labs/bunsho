@@ -11,9 +11,11 @@ use makami::axum::TrustedProxies;
 use sqlx::PgPool;
 use tracing_subscriber::EnvFilter;
 
-/// Self-hosted knowledge base for one operator and their agents.
 #[derive(Parser)]
-#[command(version)]
+#[command(
+    version,
+    about = "Self-hosted knowledge base for users and their agents"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -42,8 +44,12 @@ enum Command {
     #[command(subcommand)]
     Operator(OperatorCommand),
     /// Manage bearer tokens for agents.
-    #[command(subcommand)]
-    Token(TokenCommand),
+    Token {
+        #[arg(long, global = true, value_name = "username")]
+        user: Option<String>,
+        #[command(subcommand)]
+        command: TokenCommand,
+    },
     /// Serve the application over HTTP.
     Serve(Serve),
 }
@@ -99,7 +105,7 @@ enum TokenCommand {
 }
 
 impl TokenCommand {
-    async fn run(self) -> anyhow::Result<()> {
+    async fn run(self, user: Option<&str>) -> anyhow::Result<()> {
         match self {
             Self::Create {
                 name,
@@ -108,12 +114,15 @@ impl TokenCommand {
                 database,
             } => {
                 let pool = database.connect().await?;
-                let raw = tokens::create_token(&pool, &name, &scopes, expires_days).await?;
-                println!("{raw}");
+                let id = tokens::resolve_cli_user_id(&pool, user).await?;
+                let created =
+                    tokens::create_token_for(&pool, id, &name, &scopes, expires_days).await?;
+                println!("{}", created.secret.expose());
             }
             Self::List(database) => {
                 let pool = database.connect().await?;
-                let tokens = tokens::list_tokens(&pool).await?;
+                let id = tokens::resolve_cli_user_id(&pool, user).await?;
+                let tokens = tokens::list_tokens_for(&pool, id).await?;
                 println!("ID\tNAME\tSCOPES\tEXPIRES\tLAST USED\tREVOKED");
                 for token in tokens {
                     let scopes = token
@@ -136,7 +145,8 @@ impl TokenCommand {
                 database,
             } => {
                 let pool = database.connect().await?;
-                tokens::revoke_token(&pool, &name_or_id).await?;
+                let id = tokens::resolve_cli_user_id(&pool, user).await?;
+                tokens::revoke_token_for(&pool, id, &name_or_id).await?;
                 println!("Token revoked.");
             }
         }
@@ -181,7 +191,7 @@ fn parse_proxies(list: &str) -> Result<TrustedProxies, makami::axum::ProxyError>
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
-    if !matches!(cli.command, Command::Token(_)) {
+    if !matches!(cli.command, Command::Token { .. }) {
         init_logging(cli.log_format);
     }
     match cli.command {
@@ -214,7 +224,7 @@ async fn main() -> anyhow::Result<()> {
             Auth::reset_password(&pool, &username, password).await?;
             println!("Password reset. All browser sessions revoked.");
         }
-        Command::Token(command) => command.run().await?,
+        Command::Token { command, user } => command.run(user.as_deref()).await?,
         Command::Serve(serve) => {
             serve
                 .public_url

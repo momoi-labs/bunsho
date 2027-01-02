@@ -154,22 +154,22 @@ fn serialize_optional_time<S: Serializer>(
 
 #[derive(Debug, Clone, Copy)]
 pub enum Actor<'a> {
-    Operator(&'a str),
-    Token(&'a str),
+    User(&'a str),
+    Token { owner: &'a str, name: &'a str },
 }
 
 impl<'a> Actor<'a> {
-    fn operator_name(self) -> Option<&'a str> {
+    fn user_name(self) -> Option<&'a str> {
         match self {
-            Self::Operator(name) => Some(name),
-            Self::Token(_) => None,
+            Self::User(name) => Some(name),
+            Self::Token { .. } => None,
         }
     }
 
     fn label(self) -> String {
         match self {
-            Self::Operator(username) => format!("operator:{username}"),
-            Self::Token(name) => format!("token:{name}"),
+            Self::User(username) => format!("user:{username}"),
+            Self::Token { owner, name } => format!("token:{owner}/{name}"),
         }
     }
 }
@@ -313,8 +313,13 @@ async fn lock_entry(conn: &mut PgConnection, slug: &str) -> Result<Entry, EntryE
 
 fn validate_change(slug: &str, actor: Actor<'_>, change_note: &str) -> Result<(), EntryError> {
     validate_slug(slug)?;
-    let (Actor::Operator(name) | Actor::Token(name)) = actor;
-    validate_text(name)?;
+    match actor {
+        Actor::User(username) => validate_text(username)?,
+        Actor::Token { owner, name } => {
+            validate_text(owner)?;
+            validate_text(name)?;
+        }
+    }
     validate_text(change_note)
 }
 
@@ -414,7 +419,7 @@ async fn try_insert(
     .bind(&fields.tags)
     .bind(&fields.source_thread)
     .bind(&fields.skill_ref)
-    .bind(actor.operator_name())
+    .bind(actor.user_name())
     .fetch_optional(conn)
     .await
     .map_err(entry_write_error)

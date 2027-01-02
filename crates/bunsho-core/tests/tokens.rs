@@ -145,20 +145,20 @@ async fn verification_writes_only_when_last_use_is_missing_or_stale(pool: PgPool
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
-async fn disabled_operators_cannot_use_or_touch_tokens(pool: PgPool) {
+async fn temporary_passwords_block_token_use_and_last_used_updates(pool: PgPool) {
     operator::init(&pool, "seba", "correct horse battery")
         .await
         .unwrap();
     let raw = create_token(&pool, "agent", &[Scope::Read], None)
         .await
         .unwrap();
-    sqlx::query("UPDATE admin_users SET disabled_at = now()")
+    sqlx::query("UPDATE admin_users SET password_temporary = true")
         .execute(&pool)
         .await
         .unwrap();
     assert!(verify_token(&pool, &raw).await.unwrap().is_none());
     assert!(list_tokens(&pool).await.unwrap()[0].last_used_at.is_none());
-    sqlx::query("UPDATE admin_users SET disabled_at = NULL")
+    sqlx::query("UPDATE admin_users SET password_temporary = false")
         .execute(&pool)
         .await
         .unwrap();
@@ -166,11 +166,7 @@ async fn disabled_operators_cannot_use_or_touch_tokens(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
-async fn names_and_revocations_belong_to_one_operator(pool: PgPool) {
-    sqlx::query("DROP INDEX admin_users_one_operator_idx")
-        .execute(&pool)
-        .await
-        .unwrap();
+async fn names_and_revocations_belong_to_one_user(pool: PgPool) {
     let owners: Vec<Uuid> = sqlx::query_scalar(
         "INSERT INTO admin_users (username, password_hash) VALUES ('first', 'unused'), ('second', 'unused') RETURNING id"
     ).fetch_all(&pool).await.unwrap();
@@ -201,5 +197,76 @@ async fn names_and_revocations_belong_to_one_operator(pool: PgPool) {
             .await
             .unwrap()
             .is_some()
+    );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn admin_lists_by_owner_and_status_and_revokes_only_by_id(pool: PgPool) {
+    use bunsho_core::tokens::{
+        TokenFilter, TokenStatus, admin_revoke_token_by_id, list_all_tokens,
+    };
+    use bunsho_core::users::UserError;
+    let actor: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_users (username, password_hash, role) VALUES ('admin', 'unused', 'admin') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let session = hash_token(&new_token());
+    sqlx::query("INSERT INTO admin_sessions (admin_user_id, token_hash, expires_at) VALUES ($1, $2, now() + interval '1 hour')")
+        .bind(actor).bind(session.as_slice()).execute(&pool).await.unwrap();
+    let owner: Uuid = sqlx::query_scalar(
+        "INSERT INTO admin_users (username, password_hash) VALUES ('member', 'unused') RETURNING id",
+    ).fetch_one(&pool).await.unwrap();
+    let named = create_token_for(&pool, owner, &Uuid::nil().to_string(), &[Scope::Read], None)
+        .await
+        .unwrap();
+    let own = create_token_for(&pool, actor, "own", &[Scope::Read], None)
+        .await
+        .unwrap();
+    let mut filter = TokenFilter {
+        status: Some(TokenStatus::Active),
+        limit: Some(1),
+        ..Default::default()
+    };
+    let recent = list_all_tokens(&pool, &filter).await.unwrap();
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].info.id, own.info.id);
+    filter.offset = Some(1);
+    let page = list_all_tokens(&pool, &filter).await.unwrap();
+    assert_eq!(page[0].user_id, owner);
+    assert_eq!(page[0].username, "member");
+    assert_eq!(page[0].info.id, named.info.id);
+    assert!(matches!(
+        admin_revoke_token_by_id(&pool, actor, &session, Uuid::nil()).await,
+        Err(TokenError::NotFound)
+    ));
+    assert!(matches!(
+        admin_revoke_token_by_id(&pool, actor, &[], named.info.id).await,
+        Err(TokenError::User(UserError::Forbidden))
+    ));
+    admin_revoke_token_by_id(&pool, actor, &session, named.info.id)
+        .await
+        .unwrap();
+    assert!(
+        verify_token(&pool, named.secret.expose())
+            .await
+            .unwrap()
+            .is_none()
+    );
+    filter.offset = None;
+    filter.user_id = Some(owner);
+    assert!(list_all_tokens(&pool, &filter).await.unwrap().is_empty());
+    filter.status = Some(TokenStatus::Revoked);
+    assert_eq!(
+        list_all_tokens(&pool, &filter).await.unwrap()[0].info.id,
+        named.info.id
+    );
+    sqlx::query("UPDATE api_tokens SET expires_at = now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    filter.user_id = None;
+    filter.status = Some(TokenStatus::Expired);
+    assert_eq!(
+        list_all_tokens(&pool, &filter).await.unwrap()[0].info.id,
+        own.info.id
     );
 }

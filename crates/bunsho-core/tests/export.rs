@@ -32,9 +32,19 @@ async fn deterministic_archive_preserves_yaml_and_markdown(pool: PgPool) {
         ("choice", EntryType::Decision),
         ("lesson", EntryType::Learning),
     ] {
-        upsert_entry(&pool, slug, kind, &original, Actor::Token("agent"), "")
-            .await
-            .unwrap();
+        upsert_entry(
+            &pool,
+            slug,
+            kind,
+            &original,
+            Actor::Token {
+                owner: "seba",
+                name: "agent",
+            },
+            "",
+        )
+        .await
+        .unwrap();
     }
     topic(&pool, "z-last", &fields("Z")).await;
     topic(&pool, "a-first", &fields("A")).await;

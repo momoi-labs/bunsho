@@ -35,11 +35,12 @@ async fn concurrent_operator_init_creates_only_one(pool: PgPool) {
     };
     assert!(matches!(loser, InitError::AlreadyInitialized(existing) if existing == winner));
 
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM admin_users")
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(count, 1);
+    let users: Vec<(String, String)> =
+        sqlx::query_as("SELECT username, role::text FROM admin_users")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(users, [(winner, "admin".to_owned())]);
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
