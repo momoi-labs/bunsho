@@ -1,9 +1,9 @@
 mod common;
 
 use bunsho_core::entries::{
-    EntryError, EntryType, Fields, Filters, Status, archive_entry, list_entries,
+    EntryError, EntryType, Fields, Filters, Status, archive_entry, count_entries, list_entries,
 };
-use bunsho_core::search::search;
+use bunsho_core::search::{count_hits, search};
 use common::{fields, topic};
 use sqlx::PgPool;
 
@@ -247,4 +247,32 @@ async fn archived_hits_only_when_asked(pool: PgPool) {
             .collect::<Vec<_>>(),
         [("gone", true), ("kept", false)]
     );
+}
+
+#[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
+async fn counts_ignore_the_page_and_follow_the_filters(pool: PgPool) {
+    for slug in ["one", "two", "gone"] {
+        topic(&pool, slug, &fields("Lantern")).await;
+    }
+    topic(&pool, "other", &fields("Compass")).await;
+    archive_entry(&pool, "gone").await.unwrap();
+    let page = Filters {
+        limit: Some(1),
+        ..Filters::default()
+    };
+    assert_eq!(count_entries(&pool, &page).await.unwrap(), 3);
+    assert_eq!(count_hits(&pool, "lantern", &page).await.unwrap(), 2);
+    assert_eq!(count_hits(&pool, "  ", &page).await.unwrap(), 0);
+    let all = Filters {
+        include_archived: true,
+        ..Filters::default()
+    };
+    assert_eq!(count_entries(&pool, &all).await.unwrap(), 4);
+    assert_eq!(count_hits(&pool, "lantern", &all).await.unwrap(), 3);
+    let ideas = Filters {
+        entry_type: Some(EntryType::Idea),
+        ..Filters::default()
+    };
+    assert_eq!(count_entries(&pool, &ideas).await.unwrap(), 0);
+    assert_eq!(count_hits(&pool, "lantern", &ideas).await.unwrap(), 0);
 }
