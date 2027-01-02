@@ -761,6 +761,9 @@ async fn unchanged_tags_with_commas_survive_an_edit(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(entry.fields.tags, ["a", "b"]);
+    let compare = "/entries/tagged?tab=history&action=compare&rev=2&rev=3";
+    let diff = text(get(&app, compare, &cookie).await).await;
+    assert!(diff.contains("&quot;a,b&quot;, c") || diff.contains("\"a,b\", c"));
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]

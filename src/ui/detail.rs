@@ -1,4 +1,4 @@
-use bunsho_core::diff::{Diff, Line, compare};
+use bunsho_core::diff::{self, Diff, Line, compare};
 use bunsho_core::entries;
 use bunsho_core::entries::{
     Actor, Entry, Link, LinkKind, Revision, Status, archive_entry, get_entry, list_links,
@@ -150,7 +150,7 @@ async fn entry_view(cx: &Cx, current: Entry, tab: Tab) -> Result<impl View> {
     let revision = format!("r{}", current.revision_no);
     let updated = timestamp(&current.updated_at);
     let updated_iso = current.updated_at.format("%Y-%m-%dT%H:%MZ").to_string();
-    let tags = current.fields.tags.join(", ");
+    let tags = diff::format_tags(&current.fields.tags);
     Ok(view! {
         <div class="between" data-slot="page-header-row">
             <div class="page-header" data-slot="page-header">
@@ -699,7 +699,11 @@ impl From<Diff<'_>> for OwnedDiff {
         }
         let status = diff.status.map(|change| (change.before, change.after));
         if let Some(change) = diff.tags {
-            meta.push(("Tags", change.before.join(", "), change.after.join(", ")));
+            meta.push((
+                "Tags",
+                diff::format_tags(change.before),
+                diff::format_tags(change.after),
+            ));
         }
         if let Some(change) = diff.source_thread {
             meta.push((

@@ -1,3 +1,4 @@
+use bunsho_core::diff::format_tags;
 use bunsho_core::entries::{
     Actor, Entry, EntryError, EntryType, Fields, MAX_SLUG_LEN, Status,
     create_entry as store_new_entry, get_entry, upsert_entry, validate_slug,
@@ -125,20 +126,6 @@ impl EntryForm {
             Err(FormErrors(errors))
         }
     }
-}
-
-fn format_tags(tags: &[String]) -> String {
-    tags.iter()
-        .map(|tag| {
-            let tag = tag.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            if tag.contains([',', '"']) || tag.trim() != tag {
-                format!("\"{}\"", tag.replace('"', "\"\""))
-            } else {
-                tag
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(", ")
 }
 
 fn parse_tags(input: &str) -> Option<Vec<String>> {
