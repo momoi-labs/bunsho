@@ -24,16 +24,21 @@ and a contract disagree, the contract wins and this file has a bug.
 - `brand_lockup` (`src/ui/shell.rs`): symbol + product name and subtitle.
 - `console_shell` (`src/ui/shell.rs`): `ConsoleShell` with `Entries` and `Settings` destinations in the sidebar, a native `popover="auto"` tablet drawer, the account popover and the phone `BottomNav`.
 - `type_badge`, `status_badge`, `archived_badge` (`src/ui/mod.rs`): entry type, lifecycle status and archived state as Kiso badges.
-- `alert` (`src/ui/mod.rs`): Kiso `Alert` for inline validation errors and confirmations.
-- Line diff (`src/ui/detail.rs`, `.diff-line` in `assets/app.css`): revision compare rows marked added, removed or unchanged, wrapping on phones.
+- `alert` (`src/ui/mod.rs`): square Kiso `Alert` with a severity rail (`.alert-rail`) for refused forms, rate limits and confirmations.
+- `confirm_dialog` (`src/ui/shell.rs`): centered `popover="auto"` dialog around one POST form. Archive, unarchive, restore, link removal and token revocation use it. No confirmation rows inside tables.
+- Diff viewer (`src/ui/detail.rs`, `.diff-viewer` in `assets/app.css`): changed metadata with status badges, then added, removed and unchanged lines, flush with the card edges.
+- History selection (`src/ui/detail.rs`, `.history-toolbar` in `assets/app.css`): a GET form with one checkbox per revision. CSS `:has()` and a counter update the hint for any number of revisions. The server answers `action=compare` and `action=restore`, and explains a selection it cannot use.
 
 ## Product rules
 
 - Follow the system color scheme (`<html>` carries no `data-theme` attribute).
-- Keep the UI functional without client-side JavaScript so CSP stays at `default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`. `data:` is allowed only for images, because `ui.css` draws `<select>` arrows and checkbox marks as `data:` SVG. Interactive overlays (the tablet navigation drawer, header account menu, mobile login help, archive and restore confirmations) use native HTML (`popover` and `<details>`).
+- Keep the UI functional without client-side JavaScript so CSP stays at `default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`. `data:` is allowed only for images, because `ui.css` draws `<select>` arrows and checkbox marks as `data:` SVG. Interactive overlays (the tablet navigation drawer, header account menu and confirmation dialogs) use the native `popover` attribute. Login help on narrow screens uses `<details>`.
 - Render entry content as escaped plain text with `white-space: pre-wrap`. No Markdown and no raw HTML.
 - Link `source_thread` and `skill_ref` only when they parse as `https` URLs.
 - Show a new API token secret once, in the `POST /settings/tokens` response (`Cache-Control: private, no-store`), never in a URL.
+- Answer a rate-limited `/login`, `/settings/tokens` or `/settings/password` form with its HTML page, keeping HTTP 429 and `Retry-After`.
+- Show a refused field with `.field-error`, `aria-invalid` and `aria-describedby`, keep the submitted values (never passwords) and focus the first invalid field.
+- Separate tags with commas. Quote a tag that contains a comma: `"a,b", c`.
 - Do not override Kiso shell chrome (`.sidebar-header`, `.topbar`, `.nav-item`, `.card`, `.empty`) in `assets/app.css`.
 
 ## Pattern choices
@@ -42,17 +47,17 @@ and a contract disagree, the contract wins and this file has a bug.
 | --- | --- |
 | `/login` (`login_page`, `login`) | `Login / authentication` (two-column context panel + sign-in Card; collapses to one column with `Disclosure` on narrow viewports) |
 | Every signed-in screen | `ConsoleShell` (`ApplicationShell` with sidebar, tablet `popover` drawer, header breadcrumb + native popover account menu, `BottomNav` on phones) |
-| `/` (`entries::home`) | `ListPage` (`width: full`): `PageHeader` with `New entry`, search-first GET filter form, dense `Table`, filtered-empty row, Previous/Next pagination; edge-to-edge `EmptyState` in a `Card` when the database is empty |
-| `/entries/new`, `/entries/{slug}/edit` (`editor`) | `FormPage` (`width: left`, 720px) with inline danger `Alert` on 422 |
-| `/entries/{slug}` (`detail::entry`) | `DetailPage` (`width: full`): metadata list, `.detail-tabs` Card with `Content` and `History` tabs as links, `Disclosure` confirmations for archive, unarchive and restore |
-| `/settings` (`settings`) | `Settings` page: API tokens table + create form, password form, one-time secret in a warning `Alert` |
+| `/` (`entries::home`) | `ListPage` (`width: full`): `PageHeader` with `New entry`, two-row GET filter form (search, then facets), dense `Table` with search snippets in the `Title` cell, filtered-empty row, `.table-footer` with the count and Previous/Next; edge-to-edge `EmptyState` in a `Card` when the database is empty |
+| `/entries/new`, `/entries/{slug}/edit` (`editor`) | `FormPage` with a two-column metadata `.form-grid`, sticky `.form-actions`, and a danger `Alert` plus field errors on 422. An archived entry shows a guard instead of the form |
+| `/entries/{slug}` (`detail::entry`) | `DetailPage` (`width: full`): one-line metadata list, `.detail-tabs` Card with `Content` and `History` links, compact links `Table`, flush history `Table` with its toolbar and diff viewer |
+| `/settings` (`settings`) | `Settings` page (`.settings-split`): a section title beside each `.settings-group` Card, API tokens table + create form, password form, one-time secret in a warning `Alert` |
 
 ## Exceptions
 
 | Contract | What and why | Where | Issue | When to remove |
 | --- | --- | --- | --- | --- |
 | `ConsoleShell` & `Login` interactive controls | Sidebar collapse toggle, theme switcher, password show/hide button and login submit busy state are omitted because Bunsho ships zero client JavaScript under its strict CSP (ADR-0001). The tablet drawer shipped in M3b as a native `popover`. | `src/ui/shell.rs`, `src/ui/login.rs` | N/A (ADR-0001 scope) | When Topcoat browser runtime or progressive enhancement is introduced. |
-| `Tabs` | Detail tabs are server-rendered links (`?tab=content`, `?tab=history`) instead of client-switched buttons, so they work without JavaScript. | `src/ui/detail.rs` | N/A (ADR-0001 scope) | When progressive enhancement is introduced. |
+| `Tabs` | `.detail-nav` is a `<nav>` of ordinary links (`?tab=content`, `?tab=history`) with `aria-current="page"`. It has no `tablist`, `tab` or `tabpanel` roles, because each link loads a page and arrow keys do not move between tabs. | `src/ui/detail.rs` | N/A (ADR-0001 scope) | When progressive enhancement is introduced. |
 | Webfonts (`Inter`, `JetBrains Mono`) | System font fallback is used while no local font files are bundled under `font-src 'self'`. | `src/ui/mod.rs`, `src/server.rs` | N/A (M0 scope) | When self-hosted font assets are added. |
 
 ## Verify

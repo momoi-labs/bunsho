@@ -10,15 +10,25 @@ use topcoat::view::{View, component, view};
 
 use super::entries::home;
 use super::shell::brand_lockup;
-use super::{auth, client_ip};
+use super::{LimitedForm, alert, auth, client_ip, document, rate_limited, wait};
 use crate::auth::Login;
 
 #[page("/login")]
 pub(crate) async fn login_page(cx: &Cx) -> Result<impl View> {
-    if auth(cx).operator(headers(cx)).await?.is_some() {
+    let limit = rate_limited(cx).filter(|limit| limit.form == LimitedForm::Login);
+    if limit.is_none() && auth(cx).operator(headers(cx)).await?.is_some() {
         return Err(see_other(href!(home).resolve(cx)).into());
     }
-    Ok(view! { login_form(username: "", title: None, detail: None) })
+    let status = if limit.is_some() {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        StatusCode::OK
+    };
+    let problem = limit.map(|limit| Problem::TryLater(limit.retry_after));
+    Ok(view! {
+        (status)
+        login_form(username: "", problem: problem)
+    })
 }
 
 #[derive(Deserialize)]
@@ -31,7 +41,7 @@ pub(super) struct Credentials {
 pub(super) async fn login(cx: &Cx, Form(credentials): Form<Credentials>) -> Result<impl View> {
     let Credentials { username, password } = credentials;
     let client_ip = client_ip(cx);
-    let (status, title, detail) = match auth(cx)
+    let (status, problem) = match auth(cx)
         .login(&username, password, client_ip, headers(cx))
         .await?
     {
@@ -39,24 +49,22 @@ pub(super) async fn login(cx: &Cx, Form(credentials): Form<Credentials>) -> Resu
             response_headers(cx).extend(cookies);
             return Err(see_other(href!(home).resolve(cx)).into());
         }
-        Login::Refused => (
-            StatusCode::UNAUTHORIZED,
-            "Wrong username or password".to_owned(),
-            "Check both and try again.".to_owned(),
-        ),
+        Login::Refused => (StatusCode::UNAUTHORIZED, Problem::Refused),
         Login::TryLater { seconds } => {
             response_headers(cx).append(header::RETRY_AFTER, seconds.into());
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                "Too many sign-in attempts".to_owned(),
-                format!("Try again in {seconds} s."),
-            )
+            (StatusCode::TOO_MANY_REQUESTS, Problem::TryLater(seconds))
         }
     };
     Ok(view! {
         (status)
-        login_form(username: &username, title: Some(title), detail: Some(detail))
+        login_form(username: &username, problem: Some(problem))
     })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Problem {
+    Refused,
+    TryLater(u64),
 }
 
 #[component]
@@ -65,36 +73,46 @@ async fn login_help(cx: &Cx) -> Result<impl View> {
     Ok(view! {
         <ul class="layout-login-help stack-sm">
             <li>
-                <strong>"No operator yet? "</strong>
-                "Run " <code>"bunsho operator init <username>"</code> " on the server."
+                <strong>"No operator yet?"</strong>
+                " Run on the server:" <code>"bunsho operator init <username>"</code>
             </li>
             <li>
-                <strong>"Forgot your password? "</strong>
-                "Run " <code>"bunsho operator reset-password <username>"</code> " on the server."
+                <strong>"Forgot your password?"</strong>
+                " Run on the server:" <code>"bunsho operator reset-password <username>"</code>
             </li>
             <li>
-                <strong>"Locked out? "</strong>
-                "Wait up to 15 minutes after repeated attempts."
+                <strong>"Locked out?"</strong>
+                " Wait up to 15 minutes after repeated attempts."
             </li>
         </ul>
     })
 }
 
 #[component]
-async fn login_form(
-    cx: &Cx,
-    username: &str,
-    title: Option<String>,
-    detail: Option<String>,
-) -> Result<impl View> {
-    let retry = title.is_some();
+async fn login_form(cx: &Cx, username: &str, problem: Option<Problem>) -> Result<impl View> {
+    let refused = problem == Some(Problem::Refused);
+    let retry = problem.is_some();
+    let message = problem.map(|problem| match problem {
+        Problem::Refused => (
+            "Wrong username or password",
+            "Check both and try again.".to_owned(),
+        ),
+        Problem::TryLater(seconds) => (
+            "Too many sign-in attempts",
+            format!(
+                "Try again in {}. Your password was not checked.",
+                wait(seconds)
+            ),
+        ),
+    });
     Ok(view! {
+        document(title: "Sign in",
         <div class="layout-login">
             <aside class="layout-login-context" aria-labelledby="login-context-heading">
                 brand_lockup()
                 <div class="stack-sm">
                     <h2 class="t-h1" id="login-context-heading">"Sign in to Bunsho"</h2>
-                    <p class="muted">"Use the operator credentials created with the CLI."</p>
+                    <p class="muted">"Use the operator account you created with the CLI."</p>
                 </div>
                 <div class="layout-login-context-help stack-sm">
                     <h3 class="t-h3">"Trouble signing in?"</h3>
@@ -112,15 +130,8 @@ async fn login_form(
                         </div>
                         <div class="card-body" data-slot="card-content">
                             <form class="stack" method="post" action=(href!(login))>
-                                if let Some(alert_title) = title {
-                                    <div class="alert alert-danger" data-slot="alert" data-variant="error" role="alert">
-                                        <div class="alert-content">
-                                            <div class="alert-title">(alert_title)</div>
-                                            if let Some(alert_detail) = detail {
-                                                <div class="alert-body">(alert_detail)</div>
-                                            }
-                                        </div>
-                                    </div>
+                                if let Some((title, detail)) = message {
+                                    alert(tone: "danger", title: title, detail: Some(detail), id: Some("login-error"))
                                 }
                                 <div class="field">
                                     <label for="username">"Username"</label>
@@ -134,6 +145,8 @@ async fn login_form(
                                         spellcheck="false"
                                         required=(true)
                                         autofocus=(!retry)
+                                        if refused { aria-invalid="true" }
+                                        if refused { aria-describedby="password-error" }
                                     >
                                 </div>
                                 <div class="field">
@@ -146,7 +159,12 @@ async fn login_form(
                                         autocomplete="current-password"
                                         required=(true)
                                         autofocus=(retry)
+                                        if refused { aria-invalid="true" }
+                                        if refused { aria-describedby="password-error" }
                                     >
+                                    if refused {
+                                        <p class="field-error" id="password-error">"Wrong username or password."</p>
+                                    }
                                 </div>
                                 <button type="submit" class="btn btn-primary btn-block">"Sign in"</button>
                                 <details class="disclosure layout-login-mobile" data-slot="disclosure">
@@ -161,6 +179,7 @@ async fn login_form(
                 </div>
             </main>
         </div>
+        )
     })
 }
 

@@ -19,21 +19,30 @@ use topcoat::context::{Cx, context};
 use topcoat::router::content::Css;
 use topcoat::router::error::{not_found, see_other};
 use topcoat::router::request::{extensions, headers};
-use topcoat::router::{Router, Slot, href, layout, path_param, route};
-use topcoat::view::{View, component, view};
+use topcoat::router::{Router, href, path_param, route};
+use topcoat::view::{Child, View, component, view};
 
 use crate::auth::Auth;
 
 path_param!(pub(crate) slug);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LimitedForm {
+    Login,
+    Token,
+    Password,
+}
+
 #[derive(Clone, Copy)]
-pub(crate) struct PasswordRateLimited;
+pub(crate) struct RateLimited {
+    pub(crate) form: LimitedForm,
+    pub(crate) retry_after: u64,
+}
 
 pub(crate) fn router(auth: Auth, pool: PgPool) -> Router {
     Router::builder()
         .with(auth)
         .with(pool)
-        .layout(document)
         .page(entries::home)
         .page(login::login_page)
         .page(login::login)
@@ -93,6 +102,7 @@ fn entry_error_message(error: &EntryError) -> String {
         EntryError::InvalidIdeaStatus => {
             "An idea cannot be active or superseded. Pick another status.".to_owned()
         }
+        EntryError::SlugExists => "An entry with this slug already exists.".to_owned(),
         EntryError::ArchivedConflict => "This entry is archived. Unarchive it first.".to_owned(),
         EntryError::TypeConflict => {
             "An entry with this slug already exists with another type.".to_owned()
@@ -186,18 +196,33 @@ fn timestamp(time: &DateTime<Utc>) -> String {
     time.format("%Y-%m-%d %H:%M UTC").to_string()
 }
 
-#[layout("/")]
-async fn document(cx: &Cx, slot: Slot<'_>) -> Result<impl View> {
+fn rate_limited(cx: &Cx) -> Option<RateLimited> {
+    extensions(cx).get::<RateLimited>().copied()
+}
+
+fn wait(seconds: u64) -> String {
+    match seconds {
+        0..=1 => "1 second".to_owned(),
+        2..60 => format!("{seconds} seconds"),
+        60 => "1 minute".to_owned(),
+        _ => format!("{} minutes", seconds.div_ceil(60)),
+    }
+}
+
+#[component]
+async fn document(cx: &Cx, title: &str, #[default] child: Child<'_>) -> Result<impl View> {
+    let _ = cx;
+    let title = format!("{title} · Bunsho");
     Ok(view! {
         <!DOCTYPE html>
         <html lang="en">
             <head>
                 <meta charset="utf-8">
                 <meta name="viewport" content="width=device-width, initial-scale=1">
-                <title>"Bunsho"</title>
+                <title>(title)</title>
                 <link rel="stylesheet" href=(href!(stylesheet))>
             </head>
-            <body>(slot)</body>
+            <body>(child)</body>
         </html>
     })
 }
@@ -217,7 +242,7 @@ async fn status_badge(cx: &Cx, status: Status) -> Result<impl View> {
 #[component]
 async fn archived_badge(cx: &Cx) -> Result<impl View> {
     let _ = cx;
-    Ok(view! { <span class="badge badge-warning">"Archived"</span> })
+    Ok(view! { <span class="badge badge-neutral">"Archived"</span> })
 }
 
 #[component]
@@ -226,12 +251,15 @@ async fn alert(
     tone: &str,
     title: &str,
     #[default] detail: Option<String>,
+    #[default] id: Option<&str>,
+    #[default] in_card: bool,
 ) -> Result<impl View> {
     let _ = cx;
-    let class = format!("alert alert-{tone}");
+    let card = if in_card { " settings-card-alert" } else { "" };
+    let class = format!("alert alert-{tone} alert-rail{card}");
     let role = if tone == "danger" { "alert" } else { "status" };
     Ok(view! {
-        <div class=(class) data-slot="alert" role=(role)>
+        <div class=(class) data-slot="alert" role=(role) id=(id) tabindex=(id.map(|_| "-1"))>
             <div class="alert-content">
                 <div class="alert-title">(title)</div>
                 if let Some(detail) = detail {

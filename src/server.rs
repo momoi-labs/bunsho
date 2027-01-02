@@ -75,7 +75,7 @@ pub fn router(
             .fallback_service(protected.clone())
             .layer(middleware::from_fn_with_state(
                 any_service(protected),
-                password_limit_page,
+                limited_form_page,
             ));
 
     Ok(Router::new()
@@ -87,18 +87,26 @@ pub fn router(
         .merge(mcp))
 }
 
-/// The route limiter answers in JSON before the UI runs; a browser posting the
-/// password form gets the settings page with an inline alert instead.
-async fn password_limit_page(
+async fn limited_form_page(
     State(browser): State<MethodRouter>,
     request: Request,
     next: Next,
 ) -> Response {
-    let is_password_post =
-        request.method() == Method::POST && request.uri().path() == "/settings/password";
-    let parts = is_password_post.then(|| (request.headers().clone(), request.extensions().clone()));
+    let form = match (request.method(), request.uri().path()) {
+        (&Method::POST, "/login") => Some((ui::LimitedForm::Login, "/login")),
+        (&Method::POST, "/settings/tokens") => Some((ui::LimitedForm::Token, "/settings")),
+        (&Method::POST, "/settings/password") => Some((ui::LimitedForm::Password, "/settings")),
+        _ => None,
+    };
+    let parts = form.map(|form| {
+        (
+            form,
+            request.headers().clone(),
+            request.extensions().clone(),
+        )
+    });
     let limited = next.run(request).await;
-    let Some((headers, extensions)) = parts else {
+    let Some(((form, page), headers, extensions)) = parts else {
         return limited;
     };
     if limited.status() != StatusCode::TOO_MANY_REQUESTS
@@ -109,22 +117,26 @@ async fn password_limit_page(
     {
         return limited;
     }
-    let mut page = Request::get("/settings")
+    let retry = limited.headers().get(header::RETRY_AFTER).cloned();
+    let retry_after = retry
+        .as_ref()
+        .and_then(|value| value.to_str().ok()?.parse().ok())
+        .unwrap_or(15 * 60);
+    let mut page = Request::get(page)
         .body(Body::empty())
         .expect("static request");
     *page.headers_mut() = headers;
     *page.extensions_mut() = extensions;
     page.headers_mut().remove(header::CONTENT_LENGTH);
     page.headers_mut().remove(header::CONTENT_TYPE);
-    page.extensions_mut().insert(ui::PasswordRateLimited);
+    page.extensions_mut()
+        .insert(ui::RateLimited { form, retry_after });
     let mut response = browser.call(page, ()).await;
     if response.status() != StatusCode::TOO_MANY_REQUESTS {
         return limited;
     }
-    if let Some(retry) = limited.headers().get(header::RETRY_AFTER) {
-        response
-            .headers_mut()
-            .insert(header::RETRY_AFTER, retry.clone());
+    if let Some(retry) = retry {
+        response.headers_mut().insert(header::RETRY_AFTER, retry);
     }
     response
 }
