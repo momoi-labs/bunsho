@@ -1,5 +1,5 @@
-use bunsho_core::entries::{EntryType, Filters, Status, list_entries};
-use bunsho_core::search::search;
+use bunsho_core::entries::{EntryType, Filters, Status, count_entries, list_entries};
+use bunsho_core::search::{count_hits, search};
 use serde::Serialize;
 use sqlx::types::chrono::{DateTime, Utc};
 use topcoat::Result;
@@ -76,7 +76,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
         entry_type,
         status,
         tag: (!tag.is_empty()).then_some(tag.as_str()),
-        limit: Some(PAGE_SIZE + 1),
+        limit: Some(PAGE_SIZE),
         offset: Some(offset),
         include_archived,
     };
@@ -85,7 +85,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
         || status.is_some()
         || !tag.is_empty()
         || include_archived;
-    let mut rows: Vec<Row> = if q.is_empty() {
+    let rows: Vec<Row> = if q.is_empty() {
         list_entries(pool, &filters)
             .await
             .map_err(missing)?
@@ -124,22 +124,35 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
             })
             .collect()
     };
-    let has_next = rows.len() > PAGE_SIZE as usize;
-    rows.truncate(PAGE_SIZE as usize);
+    let total = if q.is_empty() {
+        count_entries(pool, &filters).await
+    } else {
+        count_hits(pool, &q, &filters).await
+    }
+    .map_err(missing)?;
+    let first = i64::from(offset) + 1;
+    let last = i64::from(offset) + i64::try_from(rows.len()).unwrap_or(0);
+    let has_next = last < total && !rows.is_empty();
+    let count = if !rows.is_empty() && (offset > 0 || has_next) {
+        format!("Showing {first}–{last} of {total}")
+    } else if total == 1 {
+        "1 entry".to_owned()
+    } else {
+        format!("{total} entries")
+    };
     let empty_database = !active
         && offset == 0
         && rows.is_empty()
-        && list_entries(
+        && count_entries(
             pool,
             &Filters {
-                limit: Some(1),
                 include_archived: true,
                 ..Filters::default()
             },
         )
         .await
         .map_err(missing)?
-        .is_empty();
+            == 0;
     let link = PageLink {
         q: q.clone(),
         entry_type: entry_type.map(type_value).unwrap_or_default().to_owned(),
@@ -156,9 +169,17 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
         offset: Some(offset + PAGE_SIZE),
         ..link.clone()
     });
-    let searching = !q.is_empty();
+    let (region, caption, title) = if q.is_empty() {
+        ("Entries table", "Entries".to_owned(), "Entries".to_owned())
+    } else {
+        (
+            "Search results",
+            format!("Entries matching “{q}”"),
+            format!("Search “{q}”"),
+        )
+    };
     Ok(view! {
-        console_shell(username: &operator.username, active: Nav::Entries, page_title: "Entries", wide: true,
+        console_shell(username: &operator.username, active: Nav::Entries, page_title: "Entries", title: Some(&title),
             <div class="between" data-slot="page-header-row">
                 <div class="page-header" data-slot="page-header">
                     <h1 class="t-h1" data-slot="page-header-title">"Entries"</h1>
@@ -173,7 +194,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
                         <div class="empty hatch" data-slot="empty-state" data-variant="first-run">
                             <h2 class="t-h3" data-slot="empty-state-title">"No entries yet"</h2>
                             <p data-slot="empty-state-description">
-                                "Topics, decisions, ideas and learnings will show up here."
+                                "Topics, decisions, ideas and learnings appear here."
                             </p>
                         </div>
                     </div>
@@ -181,55 +202,57 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
             } else {
                 <div class="card list-card" data-slot="card">
                     <form class="list-filters" method="get" action=(href!(home)) role="search">
-                        <div class="field list-filters-search">
-                            <label for="q">"Search"</label>
-                            <input id="q" name="q" type="search" class="input" value=(q.as_str()) placeholder="Search titles, rationale and content">
-                        </div>
-                        <div class="field">
-                            <label for="entry_type">"Type"</label>
-                            <select id="entry_type" name="entry_type" class="select">
-                                <option value="">"Any type"</option>
-                                for t in ENTRY_TYPES {
-                                    <option value=(type_value(t)) selected=(entry_type == Some(t))>(type_label(t))</option>
+                        <div class="list-filters-row">
+                            <div class="field list-filters-search">
+                                <label for="q">"Search"</label>
+                                <input id="q" name="q" type="search" class="input" value=(q.as_str()) placeholder="Search titles, rationale and content">
+                            </div>
+                            <div class="list-filters-actions">
+                                <button type="submit" class="btn btn-secondary">"Filter"</button>
+                                if active {
+                                    <a href=(href!(home)) class="btn btn-ghost">"Clear"</a>
                                 }
-                            </select>
+                            </div>
                         </div>
-                        <div class="field">
-                            <label for="status">"Status"</label>
-                            <select id="status" name="status" class="select">
-                                <option value="">"Any status"</option>
-                                for s in STATUSES {
-                                    <option value=(status_value(s)) selected=(status == Some(s))>(status_label(s))</option>
-                                }
-                            </select>
-                        </div>
-                        <div class="field">
-                            <label for="tag">"Tag"</label>
-                            <input id="tag" name="tag" class="input" value=(tag.as_str())>
-                        </div>
-                        <label class="check list-filters-check">
-                            <input type="checkbox" name="include_archived" value="on" checked=(include_archived)>
-                            <span class="check-text">"Include archived"</span>
-                        </label>
-                        <div class="row list-filters-actions">
-                            <button type="submit" class="btn btn-secondary">"Filter"</button>
-                            if active {
-                                <a href=(href!(home)) class="btn btn-ghost">"Clear"</a>
-                            }
+                        <div class="list-filters-facets">
+                            <div class="field">
+                                <label for="entry_type">"Type"</label>
+                                <select id="entry_type" name="entry_type" class="select">
+                                    <option value="">"Any type"</option>
+                                    for t in ENTRY_TYPES {
+                                        <option value=(type_value(t)) selected=(entry_type == Some(t))>(type_label(t))</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="status">"Status"</label>
+                                <select id="status" name="status" class="select">
+                                    <option value="">"Any status"</option>
+                                    for s in STATUSES {
+                                        <option value=(status_value(s)) selected=(status == Some(s))>(status_label(s))</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="field">
+                                <label for="tag">"Tag"</label>
+                                <input id="tag" name="tag" class="input" value=(tag.as_str())>
+                            </div>
+                            <label class="check list-filters-check">
+                                <input type="checkbox" name="include_archived" value="on" checked=(include_archived)>
+                                <span class="check-text">"Include archived"</span>
+                            </label>
                         </div>
                     </form>
                     <div class="table-wrap" data-frame="none">
-                        <div class="table-scroll">
+                        <div class="table-scroll" tabindex="0" role="region" aria-label=(region)>
                             <table class="table entries-table" data-density="compact">
+                                <caption class="sr-only">(caption)</caption>
                                 <thead>
                                     <tr>
                                         <th scope="col">"Title"</th>
                                         <th scope="col">"Type"</th>
                                         <th scope="col">"Status"</th>
                                         <th scope="col">"Tags"</th>
-                                        if searching {
-                                            <th scope="col">"Snippet"</th>
-                                        }
                                         <th scope="col">"Revision"</th>
                                         <th scope="col">"Updated"</th>
                                     </tr>
@@ -237,26 +260,29 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
                                 <tbody>
                                     if rows.is_empty() {
                                         <tr>
-                                            <td colspan="7" class="muted">"No entries match your filters."</td>
+                                            <td colspan="6" class="muted">"No entries match your filters."</td>
                                         </tr>
                                     }
                                     for row in rows {
-                                        entry_row(row: row, searching: searching)
+                                        entry_row(row: row)
                                     }
                                 </tbody>
                             </table>
                         </div>
                     </div>
-                    if previous.is_some() || next.is_some() {
-                        <nav class="pagination list-pagination" aria-label="Pagination">
-                            if let Some(previous) = previous {
-                                <a class="btn btn-outline btn-sm" href=(href!(home).query(previous))>"Previous"</a>
-                            }
-                            if let Some(next) = next {
-                                <a class="btn btn-outline btn-sm" href=(href!(home).query(next))>"Next"</a>
-                            }
-                        </nav>
-                    }
+                    <div class="table-footer">
+                        <span>(count)</span>
+                        if previous.is_some() || next.is_some() {
+                            <nav class="pagination" aria-label="Pagination">
+                                if let Some(previous) = previous {
+                                    <a class="btn btn-outline btn-sm" href=(href!(home).query(previous))>"Previous"</a>
+                                }
+                                if let Some(next) = next {
+                                    <a class="btn btn-outline btn-sm" href=(href!(home).query(next))>"Next"</a>
+                                }
+                            </nav>
+                        }
+                    </div>
                 </div>
             }
         )
@@ -264,7 +290,7 @@ pub(crate) async fn home(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn entry_row(cx: &Cx, row: Row, searching: bool) -> Result<impl View> {
+async fn entry_row(cx: &Cx, row: Row) -> Result<impl View> {
     let revision = format!("r{}", row.revision_no);
     let updated = timestamp(&row.updated_at);
     let tags = row.tags.join(", ");
@@ -277,21 +303,21 @@ async fn entry_row(cx: &Cx, row: Row, searching: bool) -> Result<impl View> {
                         " " archived_badge()
                     }
                 </div>
+                if !row.snippet.is_empty() {
+                    <p class="entries-snippet">
+                        for (segment, highlighted) in row.snippet {
+                            if highlighted {
+                                <mark>(segment)</mark>
+                            } else {
+                                (segment)
+                            }
+                        }
+                    </p>
+                }
             </td>
             <td>type_badge(entry_type: row.entry_type)</td>
             <td>status_badge(status: row.status)</td>
             <td class="t-metadata">(tags)</td>
-            if searching {
-                <td class="entries-snippet">
-                    for (segment, highlighted) in row.snippet {
-                        if highlighted {
-                            <mark>(segment)</mark>
-                        } else {
-                            (segment)
-                        }
-                    }
-                </td>
-            }
             <td class="t-numeric">(revision)</td>
             <td class="t-metadata nowrap">(updated)</td>
         </tr>

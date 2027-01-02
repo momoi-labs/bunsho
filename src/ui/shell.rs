@@ -3,6 +3,7 @@ use topcoat::context::Cx;
 use topcoat::router::href;
 use topcoat::view::{Child, View, component, view};
 
+use super::document;
 use super::entries::home;
 use super::login::logout;
 use super::settings::settings;
@@ -99,7 +100,114 @@ async fn icon_sign_out(cx: &Cx) -> Result<impl View> {
 }
 
 #[component]
-async fn navigation(cx: &Cx, active: Nav) -> Result<impl View> {
+pub(super) async fn icon_close(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn icon_restore(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+            <path d="M3 3v5h5"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn icon_compare(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="18" cy="18" r="3"></circle>
+            <circle cx="6" cy="6" r="3"></circle>
+            <path d="M13 6h3a2 2 0 0 1 2 2v7"></path>
+            <path d="M11 18H8a2 2 0 0 1-2-2V9"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn icon_ban(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9"></circle>
+            <path d="m4.9 4.9 14.2 14.2"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn icon_unlink(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m18.84 12.25 1.72-1.71h-.02a5.004 5.004 0 0 0-.12-7.07 5.006 5.006 0 0 0-6.95 0l-1.72 1.71"></path>
+            <path d="m5.17 11.75-1.71 1.71a5.004 5.004 0 0 0 .12 7.07 5.006 5.006 0 0 0 6.95 0l1.71-1.71"></path>
+            <path d="M8 2v3"></path>
+            <path d="M2 8h3"></path>
+            <path d="M16 19v3"></path>
+            <path d="M19 16h3"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn icon_pencil(cx: &Cx) -> Result<impl View> {
+    let _ = cx;
+    Ok(view! {
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"></path>
+            <path d="m15 5 4 4"></path>
+        </svg>
+    })
+}
+
+#[component]
+pub(super) async fn confirm_dialog(
+    cx: &Cx,
+    id: &str,
+    title: &str,
+    action: &str,
+    submit: &str,
+    #[default] safe: bool,
+    #[default] child: Child<'_>,
+) -> Result<impl View> {
+    let _ = cx;
+    let title_id = format!("{id}-title");
+    let button = if safe {
+        "btn btn-primary btn-sm"
+    } else {
+        "btn btn-danger btn-sm"
+    };
+    Ok(view! {
+        <div id=(id) popover="auto" class="dialog confirm-dialog" data-slot="dialog" role="dialog" aria-labelledby=(&title_id)>
+            <form method="post" action=(action)>
+                <div class="dialog-header" data-slot="dialog-header">
+                    <h3 class="t-h3" id=(&title_id)>(title)</h3>
+                </div>
+                <div class="dialog-body" data-slot="dialog-body">
+                    (child)
+                </div>
+                <div class="dialog-footer" data-slot="dialog-footer">
+                    <button type="button" class="btn btn-ghost btn-sm" popovertarget=(id) popovertargetaction="hide">"Cancel"</button>
+                    <button type="submit" class=(button)>(submit)</button>
+                </div>
+            </form>
+        </div>
+    })
+}
+
+#[component]
+async fn navigation(cx: &Cx, active: Nav, #[default] in_drawer: bool) -> Result<impl View> {
     let entries = active == Nav::Entries;
     let settings_active = active == Nav::Settings;
     Ok(view! {
@@ -112,6 +220,7 @@ async fn navigation(cx: &Cx, active: Nav) -> Result<impl View> {
                             href=(href!(home))
                             class="nav-item"
                             data-slot="navigation-link"
+                            autofocus=(in_drawer)
                             if entries { aria-current="page" }
                         >
                             icon_entries()
@@ -146,7 +255,7 @@ pub(super) async fn console_shell(
     username: &str,
     active: Nav,
     page_title: &str,
-    #[default] wide: bool,
+    #[default] title: Option<&str>,
     #[default] child: Child<'_>,
 ) -> Result<impl View> {
     let section = match active {
@@ -156,8 +265,8 @@ pub(super) async fn console_shell(
     let entries = active == Nav::Entries;
     let settings_active = active == Nav::Settings;
     let show_page = page_title != section;
-    let page_class = if wide { "page" } else { "page page-narrow" };
     Ok(view! {
+        document(title: title.unwrap_or(page_title),
         <div
             class="app-shell"
             data-slot="app-shell"
@@ -165,6 +274,7 @@ pub(super) async fn console_shell(
             data-phone-drawer="true"
             data-phone-navigation="bottom"
         >
+            <a href="#main-content" class="skip-link">"Skip to content"</a>
             <aside class="sidebar" data-slot="sidebar">
                 <div class="sidebar-header" data-slot="sidebar-header">
                     brand_lockup()
@@ -193,9 +303,18 @@ pub(super) async fn console_shell(
                     >
                         <div class="dialog-header" data-slot="dialog-header">
                             brand_lockup()
+                            <button
+                                type="button"
+                                class="btn btn-ghost btn-sm btn-icon drawer-close"
+                                popovertarget="navigation-drawer"
+                                popovertargetaction="hide"
+                                aria-label="Close navigation"
+                            >
+                                icon_close()
+                            </button>
                         </div>
                         <div class="dialog-body" data-slot="dialog-body">
-                            navigation(active: active)
+                            navigation(active: active, in_drawer: true)
                         </div>
                     </div>
                     <div class="app-shell-phone-brand">
@@ -229,7 +348,7 @@ pub(super) async fn console_shell(
                     <div class="grow"></div>
                     <button
                         type="button"
-                        class="btn btn-ghost btn-sm btn-icon"
+                        class="btn btn-ghost btn-sm btn-icon account-trigger"
                         popovertarget="account-menu"
                         aria-label="Account"
                         title="Account"
@@ -250,6 +369,7 @@ pub(super) async fn console_shell(
                                 icon_settings()
                                 <span>"Settings"</span>
                             </a>
+                            <hr class="separator">
                             <form method="post" action=(href!(logout))>
                                 <button type="submit" class="btn btn-ghost btn-sm">
                                     icon_sign_out()
@@ -259,7 +379,7 @@ pub(super) async fn console_shell(
                         </div>
                     </div>
                 </header>
-                <div class=(page_class)>
+                <div class="page" id="main-content" tabindex="-1">
                     (child)
                 </div>
             </main>
@@ -294,5 +414,6 @@ pub(super) async fn console_shell(
                 </ul>
             </nav>
         </div>
+        )
     })
 }

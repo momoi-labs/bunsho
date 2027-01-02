@@ -21,6 +21,9 @@ use tower::ServiceExt;
 const PASSWORD: &str = "correct horse battery";
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+const CSP: &str = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
+                   base-uri 'none'; frame-ancestors 'none'";
+
 fn app(pool: &PgPool, public_url: &str) -> Router {
     let public_url = public_url.parse().unwrap();
     server::router(pool.clone(), &public_url, TrustedProxies::default()).unwrap()
@@ -80,6 +83,20 @@ fn set_cookie(headers: &HeaderMap) -> &str {
 
 fn cookie_pair(headers: &HeaderMap) -> String {
     set_cookie(headers).split(';').next().unwrap().to_owned()
+}
+
+async fn limited_page(response: Response) -> String {
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let headers = response.headers();
+    assert!(headers.contains_key(header::RETRY_AFTER));
+    assert_eq!(headers[header::CONTENT_SECURITY_POLICY], CSP);
+    assert!(
+        headers[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    text(response).await
 }
 
 async fn text(response: Response) -> String {
@@ -168,7 +185,8 @@ async fn login_route_limit_caps_bursts_per_client_ip(pool: PgPool) {
     }
 
     let capped = submit_from(&app, ip_a, "/login", "", invalid.clone()).await;
-    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
+    let html = limited_page(capped).await;
+    assert!(html.contains("Too many"), "{html}");
 
     let unaffected = submit_from(&app, ip_b, "/login", "", invalid).await;
     assert_eq!(unaffected.status(), StatusCode::UNAUTHORIZED);
@@ -358,11 +376,7 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     let cookie = cookie_pair(sign_in(&app, PASSWORD).await.headers());
 
     let home = get(&app, "/", &cookie).await;
-    assert_eq!(
-        home.headers()[header::CONTENT_SECURITY_POLICY],
-        "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; \
-         base-uri 'none'; frame-ancestors 'none'"
-    );
+    assert_eq!(home.headers()[header::CONTENT_SECURITY_POLICY], CSP);
     let html = text(home).await;
     assert!(html.contains("No entries yet"), "{html}");
     assert!(!html.contains("<table"));
@@ -408,6 +422,33 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
 
     let history = text(get(&app, "/entries/first?tab=history", &cookie).await).await;
     assert!(history.contains("operator:seba"), "{history}");
+    assert!(!history.contains("diff-viewer"), "{history}");
+    assert!(history.find("id=\"rev-2\"") < history.find("id=\"rev-1\""));
+    for query in [
+        "action=compare",
+        "action=compare&rev=1",
+        "action=compare&rev=1&rev=9",
+        "action=restore",
+        "action=restore&rev=2",
+        "action=restore&rev=1&rev=2",
+    ] {
+        let path = format!("/entries/first?tab=history&{query}");
+        let hint = text(get(&app, &path, &cookie).await).await;
+        assert!(hint.contains("id=\"history-hint\""), "{query}: {hint}");
+        assert!(!hint.contains("/revisions/"), "{query}: {hint}");
+    }
+    let confirm = "/entries/first?tab=history&action=restore&rev=1";
+    let confirm = text(get(&app, confirm, &cookie).await).await;
+    assert!(
+        confirm.contains("action=\"/entries/first/revisions/1/restore\""),
+        "{confirm}"
+    );
+    assert!(confirm.contains("name=\"change_note\""));
+    let backwards = text(get(&app, "/entries/first?from=2&to=1", &cookie).await).await;
+    assert!(backwards.contains("Changes from r2 to r1"), "{backwards}");
+    let compare = "/entries/first?tab=history&action=compare&rev=2&rev=1";
+    let history = text(get(&app, compare, &cookie).await).await;
+    assert!(history.contains("popovertarget=\"restore-r1\""));
     assert!(history.contains("data-change=\"added\""), "{history}");
     assert!(history.contains("Changes from r1 to r2"));
 
@@ -433,6 +474,13 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
 
     let archived = submit(&app, "/entries/first/archive", &cookie, String::new()).await;
     assert_eq!(archived.status(), StatusCode::SEE_OTHER);
+    let guard = text(get(&app, "/entries/first/edit", &cookie).await).await;
+    assert!(guard.contains("alert-rail"), "{guard}");
+    assert!(!guard.contains("name=\"title\""), "{guard}");
+    let compare = "/entries/first?tab=history&action=compare&rev=1&rev=2";
+    let compare = text(get(&app, compare, &cookie).await).await;
+    assert!(compare.contains("diff-viewer"));
+    assert!(!compare.contains("/restore\""), "{compare}");
     let refused = submit(
         &app,
         "/entries/first/edit",
@@ -443,6 +491,8 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let unarchived = submit(&app, "/entries/first/unarchive", &cookie, String::new()).await;
     assert_eq!(unarchived.status(), StatusCode::SEE_OTHER);
+    let editable = text(get(&app, "/entries/first/edit", &cookie).await).await;
+    assert!(editable.contains("name=\"title\""), "{editable}");
 
     let token = bunsho_core::tokens::create_token_for(
         &pool,
@@ -646,7 +696,11 @@ async fn huge_token_expiry_is_refused_and_settings_keep_working(pool: PgPool) {
         let form = format!("name=far&read=on&expires_days={days}");
         let refused = submit(&app, "/settings/tokens", &cookie, form).await;
         assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY, "{days}");
-        assert!(text(refused).await.contains("between 1 and 3650 days"));
+        assert!(
+            text(refused)
+                .await
+                .contains("Enter a number from 1 to 3650.")
+        );
     }
     let decade = "name=far&read=on&expires_days=3650".to_owned();
     assert_eq!(
@@ -658,8 +712,8 @@ async fn huge_token_expiry_is_refused_and_settings_keep_working(pool: PgPool) {
     let settings = get(&app, "/settings", &cookie).await;
     assert_eq!(settings.status(), StatusCode::OK);
     let html = text(settings).await;
-    assert!(html.contains("Revoking “far” takes effect immediately and cannot be undone."));
-    assert!(html.contains("<details"));
+    assert!(html.contains("Clients using “far” stop working."));
+    assert!(!html.contains("confirm-row"));
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
@@ -687,8 +741,8 @@ async fn unchanged_tags_with_commas_survive_an_edit(pool: PgPool) {
     fields.tags = vec!["a,b".to_owned(), "c".to_owned()];
     seed(&pool, "tagged", fields).await;
     let edit = text(get(&app, "/entries/tagged/edit", &cookie).await).await;
-    assert!(edit.contains("value=\"a,b, c\""), "{edit}");
-    let form = "title=Tags+renamed&status=active&tags=a%2Cb%2C+c".to_owned();
+    assert!(edit.contains("value=\"&quot;a,b&quot;, c\""), "{edit}");
+    let form = "title=Tags+renamed&status=active&tags=%22a%2Cb%22%2C+c".to_owned();
     let saved = submit(&app, "/entries/tagged/edit", &cookie, form).await;
     assert_eq!(saved.status(), StatusCode::SEE_OTHER);
     let entry = bunsho_core::entries::get_entry(&pool, "tagged")
@@ -724,7 +778,22 @@ async fn history_diff_search_and_references_stay_inert(pool: PgPool) {
     );
     assert!(!detail.contains("href=\"http://example.com/skill\""));
     assert!(detail.contains("http://example.com/skill"));
-    let first = text(get(&app, "/entries/beacon?tab=history&from=2&to=1", &cookie).await).await;
+    assert!(!detail.contains("href=\"javascript:"));
+    for scheme in [
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "JaVaScRiPt:alert(1)",
+    ] {
+        let mut unsafe_links = topic("Unsafe");
+        unsafe_links.source_thread = Some(scheme.to_owned());
+        unsafe_links.skill_ref = Some(scheme.to_owned());
+        seed(&pool, "unsafe", unsafe_links).await;
+        let page = text(get(&app, "/entries/unsafe", &cookie).await).await;
+        assert_eq!(page.matches(scheme).count(), 2, "{page}");
+        assert!(!page.contains(&format!("href=\"{scheme}")), "{page}");
+    }
+    let compare = "/entries/beacon?tab=history&action=compare&rev=1&rev=2";
+    let first = text(get(&app, compare, &cookie).await).await;
     assert!(!first.contains("href=\"javascript:"));
     assert!(first.contains("javascript:alert(1)"));
 
@@ -738,7 +807,7 @@ async fn history_diff_search_and_references_stay_inert(pool: PgPool) {
     }
     let search = text(get(&app, "/?q=beacon", &cookie).await).await;
     assert!(search.contains("<mark>"), "{search}");
-    let history = text(get(&app, "/entries/beacon?tab=history", &cookie).await).await;
+    let history = text(get(&app, compare, &cookie).await).await;
     assert!(
         history.contains("&lt;img src=x onerror=alert(1)&gt;"),
         "{history}"
@@ -768,6 +837,17 @@ async fn links_noop_edits_pagination_and_archived_restore(pool: PgPool) {
     assert_eq!(removed.status(), StatusCode::SEE_OTHER);
     let detail = text(get(&app, "/entries/note-00", &cookie).await).await;
     assert!(!detail.contains("href=\"/entries/note-01\""));
+
+    let unknown = "to=ghost&kind=supersedes".to_owned();
+    let refused = submit(&app, "/entries/note-00/links", &cookie, unknown).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let html = text(refused).await;
+    assert!(html.contains("No entry with slug ghost."), "{html}");
+    assert!(html.contains("value=\"ghost\""), "{html}");
+    assert!(
+        html.contains("aria-describedby=\"link-to-error\""),
+        "{html}"
+    );
 
     let same = "title=Note+00&status=active&change_note=nothing".to_owned();
     let saved = submit(&app, "/entries/note-00/edit", &cookie, same).await;
@@ -823,22 +903,8 @@ async fn settings_route_limits_cap_bursts_per_client_ip(pool: PgPool) {
         );
     }
     let capped = submit_from(&app, ip, "/settings/password", &cookie, mismatch.clone()).await;
-    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(capped.headers().contains_key(header::RETRY_AFTER));
-    assert!(
-        capped
-            .headers()
-            .contains_key(header::CONTENT_SECURITY_POLICY)
-    );
-    assert!(
-        capped.headers()[header::CONTENT_TYPE]
-            .to_str()
-            .unwrap()
-            .starts_with("text/html")
-    );
-    let html = text(capped).await;
-    assert!(html.contains("alert-danger"), "{html}");
-    assert!(html.contains("Too many attempts"), "{html}");
+    let html = limited_page(capped).await;
+    assert!(html.contains("Too many password attempts"), "{html}");
     assert!(!html.contains("abd"));
 
     for attempt in 1..=30 {
@@ -857,8 +923,8 @@ async fn settings_route_limits_cap_bursts_per_client_ip(pool: PgPool) {
         "name=x&read=on".to_owned(),
     )
     .await;
-    assert_eq!(capped.status(), StatusCode::TOO_MANY_REQUESTS);
-    assert!(capped.headers().contains_key(header::RETRY_AFTER));
+    let html = limited_page(capped).await;
+    assert!(html.contains("Too many attempts"), "{html}");
     assert!(
         bunsho_core::tokens::list_tokens(&pool)
             .await
