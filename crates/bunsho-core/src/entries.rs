@@ -8,7 +8,7 @@ use sqlx::types::Uuid;
 use sqlx::types::chrono::{DateTime, Utc};
 use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 
-const MAX_SLUG_LEN: usize = 128;
+pub const MAX_SLUG_LEN: usize = 128;
 const MAX_TAG_CHARS: usize = 64;
 const MAX_TAGS: usize = 50;
 
@@ -279,6 +279,23 @@ pub async fn list_entries(pool: &PgPool, filters: &Filters<'_>) -> Result<Vec<En
     .bind(filters.include_archived)
     .bind(filters.row_offset())
     .fetch_all(pool)
+    .await?)
+}
+
+pub async fn count_entries(pool: &PgPool, filters: &Filters<'_>) -> Result<i64, EntryError> {
+    validate_text(filters.tag.unwrap_or_default())?;
+    Ok(sqlx::query_scalar(
+        "SELECT count(*) FROM entries
+         WHERE ($4 OR archived_at IS NULL)
+           AND ($1::entry_type IS NULL OR entry_type = $1)
+           AND ($2::entry_status IS NULL OR status = $2)
+           AND ($3::text IS NULL OR tags @> ARRAY[$3])",
+    )
+    .bind(filters.entry_type)
+    .bind(filters.status)
+    .bind(filters.tag)
+    .bind(filters.include_archived)
+    .fetch_one(pool)
     .await?)
 }
 

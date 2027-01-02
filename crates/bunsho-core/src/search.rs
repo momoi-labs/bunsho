@@ -131,6 +131,35 @@ pub async fn search(
     Ok(hits)
 }
 
+pub async fn count_hits(
+    pool: &PgPool,
+    query: &str,
+    filters: &Filters<'_>,
+) -> Result<i64, EntryError> {
+    validate_text(query)?;
+    validate_text(filters.tag.unwrap_or_default())?;
+    let query = query.trim();
+    if !query.chars().any(char::is_alphanumeric) {
+        return Ok(0);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT count(*)
+         FROM entries, websearch_to_tsquery('simple', $1) AS q
+         WHERE ($5 OR archived_at IS NULL)
+           AND (search_doc @@ q OR title % $1 OR tags @> ARRAY[$1])
+           AND ($2::entry_type IS NULL OR entry_type = $2)
+           AND ($3::entry_status IS NULL OR status = $3)
+           AND ($4::text IS NULL OR tags @> ARRAY[$4])",
+    )
+    .bind(query)
+    .bind(filters.entry_type)
+    .bind(filters.status)
+    .bind(filters.tag)
+    .bind(filters.include_archived)
+    .fetch_one(pool)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
