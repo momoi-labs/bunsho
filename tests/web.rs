@@ -157,7 +157,7 @@ async fn wrong_password_is_refused_then_slowed_down(pool: PgPool) {
     let app = local_app(&pool).await;
 
     let refused = sign_in(&app, "wrong password").await;
-    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(!refused.headers().contains_key(header::SET_COOKIE));
     assert!(text(refused).await.contains("Wrong username or password"));
 
@@ -169,7 +169,7 @@ async fn wrong_password_is_refused_then_slowed_down(pool: PgPool) {
     // A distinct client IP is tracked separately, proving ClientIp crosses Topcoat's TowerService.
     let other_ip = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
     let other = sign_in_from(&app, other_ip, "wrong password").await;
-    assert_eq!(other.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(other.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
@@ -181,7 +181,11 @@ async fn login_route_limit_caps_bursts_per_client_ip(pool: PgPool) {
 
     for attempt in 1..=20 {
         let resp = submit_from(&app, ip_a, "/login", "", invalid.clone()).await;
-        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "attempt {attempt}");
+        assert_eq!(
+            resp.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "attempt {attempt}"
+        );
     }
 
     let capped = submit_from(&app, ip_a, "/login", "", invalid.clone()).await;
@@ -189,7 +193,7 @@ async fn login_route_limit_caps_bursts_per_client_ip(pool: PgPool) {
     assert!(html.contains("Too many"), "{html}");
 
     let unaffected = submit_from(&app, ip_b, "/login", "", invalid).await;
-    assert_eq!(unaffected.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(unaffected.status(), StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test(migrator = "bunsho_core::MIGRATOR")]
@@ -220,7 +224,7 @@ async fn pages_carry_security_headers_and_escape_input(pool: PgPool) {
 
     // NUL bytes in username must be refused cleanly rather than failing inside PostgreSQL.
     let nul = submit(&app, "/login", "", "username=a%00b&password=x".to_owned()).await;
-    assert_eq!(nul.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(nul.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
     let css = get(&app, "/app.css", "").await;
     assert_eq!(css.status(), StatusCode::OK);
@@ -326,7 +330,7 @@ async fn password_change_requires_and_keeps_only_the_callers_live_session(pool: 
     assert_eq!(sign_in(&app, &new).await.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         sign_in(&app, PASSWORD).await.status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::UNPROCESSABLE_ENTITY
     );
 }
 
@@ -360,7 +364,7 @@ async fn reset_password_reads_one_line_and_revokes_every_session(pool: PgPool) {
     assert_eq!(sign_in(&app, &new).await.status(), StatusCode::SEE_OTHER);
     assert_eq!(
         sign_in(&app, PASSWORD).await.status(),
-        StatusCode::UNAUTHORIZED
+        StatusCode::UNPROCESSABLE_ENTITY
     );
 }
 
@@ -476,6 +480,7 @@ async fn entries_flow_through_create_edit_history_and_restore(pool: PgPool) {
     assert_eq!(archived.status(), StatusCode::SEE_OTHER);
     let guard = text(get(&app, "/entries/first/edit", &cookie).await).await;
     assert!(guard.contains("alert-rail"), "{guard}");
+    assert!(guard.contains("Go to Unarchive"), "{guard}");
     assert!(!guard.contains("name=\"title\""), "{guard}");
     let compare = "/entries/first?tab=history&action=compare&rev=1&rev=2";
     let compare = text(get(&app, compare, &cookie).await).await;

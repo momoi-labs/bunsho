@@ -49,7 +49,7 @@ pub(super) async fn login(cx: &Cx, Form(credentials): Form<Credentials>) -> Resu
             response_headers(cx).extend(cookies);
             return Err(see_other(href!(home).resolve(cx)).into());
         }
-        Login::Refused => (StatusCode::UNAUTHORIZED, Problem::Refused),
+        Login::Refused => (StatusCode::UNPROCESSABLE_ENTITY, Problem::Refused),
         Login::TryLater { seconds } => {
             response_headers(cx).append(header::RETRY_AFTER, seconds.into());
             (StatusCode::TOO_MANY_REQUESTS, Problem::TryLater(seconds))
