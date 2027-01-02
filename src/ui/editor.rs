@@ -372,7 +372,7 @@ async fn archived_guard(cx: &Cx, slug: &str, heading: &str) -> Result<impl View>
                     detail: Some("Archived entries are read-only. Unarchive it to edit. History and links stay.".to_owned()),
                 )
                 <div class="row-wrap">
-                    <a href=(unarchive) class="btn btn-secondary">"Open entry to unarchive"</a>
+                    <a href=(unarchive) class="btn btn-secondary">"Go to Unarchive"</a>
                     <a href=(back) class="btn btn-ghost">"Back to entry"</a>
                 </div>
             </div>
